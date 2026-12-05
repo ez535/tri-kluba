@@ -31,7 +31,7 @@ const S = {
   ws: null, ready: false, hello: null, uid: store.get('uid'), name: store.get('name') || '',
   room: null, profile: null, offset: 0, n: 0, pending: new Map(), tries: 0,
   msg: '', msgKind: '', options: null, draft: '', draftKey: '', joinErr: '', busy: false,
-  waiting: false, queueBusy: false, profileOpen: false,
+  waiting: false, queueBusy: false, roomBusy: false, roomCode: '', screen: 'home',
   wantRoom: new URLSearchParams(location.search).get('room') || store.get('room'),
 };
 const now = () => Date.now() + S.offset;
@@ -55,6 +55,7 @@ function connect() {
   ws.onclose = () => {
     S.ready = false; resetActivity();
     S.waiting = false; S.queueBusy = false;
+    if (S.screen === 'queue') S.joinErr = 'Связь потеряна. Повторите поиск после подключения.';
     if (!S.room) render();
     for (const r of S.pending.values()) r({ error: 'Нет связи с сервером' });
     S.pending.clear();
@@ -93,7 +94,7 @@ async function onHello(m) {
 function onRoom(room) {
   const prev = S.room;
   S.offset = room.serverNow - Date.now();
-  S.room = room; S.wantRoom = room.code; S.waiting = false; S.profileOpen = false;
+  S.room = room; S.wantRoom = room.code; S.waiting = false; S.screen = 'home'; S.joinErr = ''; S.roomCode = '';
   store.set('room', room.code);
   // новый раунд или этап — чистим ввод и подсказки
   const key = room.phase + (room.round ? room.round.n : '') + (room.final ? room.final.stage : '');
@@ -118,6 +119,7 @@ async function changeQueue(t) {
   const r = await send(t);
   S.queueBusy = false;
   if (!S.room && r.error) S.joinErr = r.error;
+  else if (!S.room && t === 'queue_cancel') return openScreen('home');
   render();
 }
 
@@ -141,7 +143,7 @@ async function flushTraining() {
       localStorage.removeItem(key); synced = true;
       await new Promise(resolve => setTimeout(resolve, 300));
     }
-    if (synced && S.profileOpen && S.ws === ws) await refreshProfile();
+    if (synced && S.screen === 'profile' && S.ws === ws) await refreshProfile();
   } catch { /* локальное хранилище недоступно */ }
   finally {
     syncingTraining = false;
@@ -178,7 +180,7 @@ function render() {
   if (!S.hello) return paint('<p class="wait">Подключаемся к игре…</p>');
   if (!S.name) return renderName();
   const r = S.room;
-  if (!r) return S.profileOpen ? renderProfile() : renderHome();
+  if (!r) return ({ home: renderHome, queue: renderQueue, rooms: renderRooms, profile: renderProfile })[S.screen]();
   const me = r.players.find(p => p.uid === r.me);
   if (me?.spectator && (r.phase === 'round' || r.phase === 'final')) return renderSpectator();
   ({ lobby: renderLobby, round: renderRound, final: renderFinal, results: renderResults })[r.phase]();
@@ -206,7 +208,7 @@ function renderName() {
 async function refreshProfile() {
   const r = await send('profile');
   if (r.profile) S.profile = r.profile;
-  if (S.profileOpen && !S.room) render();
+  if (S.screen === 'profile' && !S.room) render();
 }
 function renderProfile() {
   const p = S.profile || {};
@@ -217,35 +219,66 @@ function renderProfile() {
     ${stats('Сетевые матчи', [p.games, p.wins, p.draws, p.losses])}
     ${stats('Тренировки с ботом', [p.trainingGames, p.trainingWins, p.trainingDraws, p.trainingLosses])}
     <button class="btn ghost wide" id="backHome">← В главное меню</button>`, () => {
-    $('backHome').onclick = () => { S.profileOpen = false; render(); };
+    $('backHome').onclick = () => openScreen('home');
   });
 }
+function openScreen(screen) {
+  S.screen = screen; S.joinErr = ''; S.roomCode = '';
+  window.scrollTo(0, 0);
+  render();
+}
 function renderHome() {
-  const queueDisabled = !S.ready || S.queueBusy ? 'disabled' : '';
-  const friendsDisabled = !S.ready || S.waiting || S.queueBusy ? 'disabled' : '';
   paint(`${hero()}
     <p class="hello"><span>Вы играете как <b>${esc(S.name)}</b></span>${S.hello.telegram ? '' : '<button class="sup-link" id="rename">изменить</button>'}</p>
     <section class="stack" style="margin-top:18px">
-      ${S.waiting ? `<p class="wait queue-status" role="status">Ищем соперника…</p>
-        <button class="btn ghost wide" id="queueCancel" ${queueDisabled}>Отменить поиск</button>` :
-        `<button class="btn wide" id="queueJoin" ${queueDisabled}>Случайный соперник · 1 на 1</button>`}
-      <button class="btn ghost wide" id="create" ${friendsDisabled}>Создать комнату</button>
+      <button class="btn wide" id="queueOpen" ${!S.ready ? 'disabled' : ''}>Случайный соперник</button>
+      <button class="btn ghost wide" id="roomsOpen">Создать комнату</button>
+      <a class="btn ghost wide home-link" href="${esc(trainingHref)}">Тренировка с ботом</a>
       <button class="btn ghost wide" id="profile">Мой профиль</button>
+    </section>`, () => {
+    $('queueOpen').onclick = () => { openScreen('queue'); changeQueue('queue_join'); };
+    $('roomsOpen').onclick = () => openScreen('rooms');
+    $('profile').onclick = () => { openScreen('profile'); refreshProfile(); };
+    $('rename') && ($('rename').onclick = () => { S.name = ''; render(); });
+  });
+}
+function renderQueue() {
+  const status = S.waiting || S.queueBusy || (S.ready && !S.joinErr) ? 'Ищем соперника…' : 'Поиск не запущен';
+  paint(`<h1>Случайный соперник</h1>
+    <p class="wait queue-status" role="status">${status}</p>
+    <p class="err" aria-live="polite">${esc(S.joinErr)}</p>
+    <div class="stack">
+      ${!S.waiting && !S.queueBusy && S.joinErr ? `<button class="btn wide" id="queueRetry" ${!S.ready ? 'disabled' : ''}>Повторить поиск</button>` : ''}
+      <button class="btn ghost wide" id="queueCancel" ${S.queueBusy ? 'disabled' : ''}>Отменить поиск</button>
+    </div>`, () => {
+    if ($('queueRetry')) $('queueRetry').onclick = () => changeQueue('queue_join');
+    $('queueCancel').onclick = () => S.ready ? changeQueue('queue_cancel') : openScreen('home');
+  });
+}
+function renderRooms() {
+  const disabled = !S.ready || S.roomBusy ? 'disabled' : '';
+  const request = async code => {
+    if (!S.ready || S.roomBusy) return;
+    S.roomBusy = true; S.joinErr = ''; render();
+    const r = code ? await join(code, false) : await send('create');
+    S.roomBusy = false;
+    if (!S.room && r.error) S.joinErr = r.error;
+    if (!S.room) render();
+  };
+  paint(`<h1>Комнаты</h1>
+    <section class="stack">
+      <button class="btn wide" id="create" ${disabled}>Создать комнату</button>
       <p class="or">или войдите по коду от друзей</p>
       <form id="jf" class="row"><label for="code" class="sr">Код комнаты</label>
-        <input id="code" class="field code" maxlength="8" autocomplete="off" autocapitalize="characters" placeholder="Код" value="">
-        <button class="btn" ${friendsDisabled}>Войти</button></form>
+        <input id="code" class="field code" maxlength="8" autocomplete="off" autocapitalize="characters" placeholder="Код" value="${esc(S.roomCode)}">
+        <button class="btn" ${disabled}>Войти</button></form>
       <p class="err" aria-live="polite">${esc(S.joinErr)}</p>
-    </section>
-    <section><h2>Тренировка</h2><p class="sub">Разминка перед игрой с друзьями: один на один с ботом, три уровня сложности.</p>
-      ${S.waiting || S.queueBusy ? '<button class="btn ghost wide" disabled>Тренироваться с ботом</button>' : `<a class="btn ghost wide home-link" href="${esc(trainingHref)}">Тренироваться с ботом</a>`}</section>
-    <button class="sup-off" disabled title="Скоро появится">Сообщить об ошибке · скоро</button>`, () => {
-    if ($('queueJoin')) $('queueJoin').onclick = () => changeQueue('queue_join');
-    if ($('queueCancel')) $('queueCancel').onclick = () => changeQueue('queue_cancel');
-    $('create').onclick = async () => { S.joinErr = ''; const r = await send('create'); if (r.error) { S.joinErr = r.error; render(); } };
-    $('profile').onclick = () => { S.profileOpen = true; render(); refreshProfile(); };
-    $('jf').onsubmit = async e => { e.preventDefault(); if (!S.ready || S.waiting || S.queueBusy) return; const c = $('code').value.trim(); if (!c) return; S.joinErr = ''; await join(c, false); };
-    $('rename') && ($('rename').onclick = () => { if (!S.waiting && !S.queueBusy) { S.name = ''; render(); } });
+      <button class="btn ghost wide" id="backHome" ${S.roomBusy ? 'disabled' : ''}>← В главное меню</button>
+    </section>`, () => {
+    $('create').onclick = () => request('');
+    $('code').oninput = e => { S.roomCode = e.target.value; };
+    $('jf').onsubmit = e => { e.preventDefault(); const c = $('code').value.trim(); if (c) request(c); };
+    $('backHome').onclick = () => openScreen('home');
   });
 }
 function nav(title) {
