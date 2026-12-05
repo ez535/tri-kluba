@@ -1,14 +1,33 @@
-// Хранилище: один файл SQLite (встроенный в Node). Резервная копия — это копия файла.
+// Хранилище: один файл SQLite (встроенный в Node).
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
+
+// Используется и закрытым CLI, в том числе для базы до миграции.
+export function readAnalytics(db, since) {
+  const lifecycle = db.prepare('PRAGMA table_info(matches)').all().some(c => c.name === 'status');
+  return {
+    users: db.prepare('SELECT COUNT(*) AS users, COUNT(CASE WHEN created >= ? THEN 1 END) AS new_users FROM users').get(since),
+    sessions: db.prepare(`SELECT COUNT(*) AS sessions, COUNT(DISTINCT uid) AS unique_users,
+      COALESCE(SUM(active_ms), 0) AS active_ms FROM app_sessions WHERE started >= ?`).get(since),
+    matches: lifecycle ? db.prepare(`SELECT
+      COUNT(CASE WHEN started >= $since THEN 1 END) AS started,
+      COUNT(CASE WHEN status = 'completed' AND finished > 0 AND finished >= $since THEN 1 END) AS completed,
+      COUNT(CASE WHEN interrupted >= $since THEN 1 END) AS interrupted
+      FROM matches`).get({ $since: since }) : {
+      started: 0,
+      completed: db.prepare('SELECT COUNT(*) AS n FROM matches WHERE finished > 0 AND finished >= ?').get(since).n,
+      interrupted: 0,
+    },
+  };
+}
 
 export function openDb(file) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec(`
-    PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 3000;
+    PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS users (
       uid TEXT PRIMARY KEY, name TEXT NOT NULL, tg_id INTEGER, created INTEGER NOT NULL, seen INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS rooms (
@@ -27,7 +46,23 @@ export function openDb(file) {
       id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL, started INTEGER NOT NULL,
       last_seen INTEGER NOT NULL, active_ms INTEGER NOT NULL DEFAULT 0, ended INTEGER);
     CREATE INDEX IF NOT EXISTS sessions_uid_seen ON app_sessions(uid, last_seen);
+    CREATE TABLE IF NOT EXISTS training_results (
+      uid TEXT NOT NULL, id TEXT NOT NULL, level TEXT NOT NULL,
+      player_points INTEGER NOT NULL, bot_points INTEGER NOT NULL, finished INTEGER NOT NULL,
+      PRIMARY KEY (uid, id));
   `);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const columns = db.prepare('PRAGMA table_info(matches)').all();
+    // Старые матчи завершены; время их старта неизвестно.
+    if (!columns.some(c => c.name === 'status')) db.exec(`
+      ALTER TABLE matches ADD COLUMN status TEXT NOT NULL DEFAULT 'completed'
+        CHECK (status IN ('started', 'completed', 'interrupted'));
+      ALTER TABLE matches ADD COLUMN started INTEGER;
+      ALTER TABLE matches ADD COLUMN interrupted INTEGER;
+    `);
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); db.close(); throw e; }
   const q = {
     upsertUser: db.prepare(`INSERT INTO users(uid, name, tg_id, created, seen) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(uid) DO UPDATE SET name = excluded.name, tg_id = COALESCE(excluded.tg_id, users.tg_id), seen = excluded.seen`),
@@ -37,6 +72,10 @@ export function openDb(file) {
     addRoom: db.prepare('INSERT INTO rooms(code, host_uid, chat_id, settings, created) VALUES (?, ?, ?, ?, ?)'),
     saveSettings: db.prepare('UPDATE rooms SET settings = ?, host_uid = ? WHERE code = ?'),
     addMatch: db.prepare('INSERT INTO matches(room, finished, result) VALUES (?, ?, ?)'),
+    startMatch: db.prepare("INSERT INTO matches(room, started, finished, result, status) VALUES (?, ?, 0, '{}', 'started')"),
+    completeMatch: db.prepare("UPDATE matches SET finished = ?, result = ?, status = 'completed' WHERE id = ? AND room = ? AND status = 'started'"),
+    abortMatch: db.prepare("UPDATE matches SET interrupted = ?, status = 'interrupted' WHERE id = ? AND status = 'started'"),
+    abortOpenMatches: db.prepare("UPDATE matches SET interrupted = ?, status = 'interrupted' WHERE status = 'started'"),
     addScore: db.prepare(`INSERT INTO room_scores(room, uid, month, points, games, wins, best) VALUES (?, ?, ?, ?, 1, ?, ?)
       ON CONFLICT(room, uid, month) DO UPDATE SET points = points + excluded.points, games = games + 1,
         wins = wins + excluded.wins, best = MAX(best, excluded.best)`),
@@ -44,19 +83,27 @@ export function openDb(file) {
       LEFT JOIN users u ON u.uid = s.uid WHERE s.room = ? AND s.month = ? ORDER BY s.wins DESC, s.points DESC LIMIT 20`),
     addReport: db.prepare('INSERT INTO reports(uid, created, text, context) VALUES (?, ?, ?, ?)'),
     addSession: db.prepare('INSERT INTO app_sessions(uid, started, last_seen) VALUES (?, ?, ?)'),
-    touchSession: db.prepare('UPDATE app_sessions SET last_seen = ?, active_ms = active_ms + ? WHERE id = ?'),
-    endSession: db.prepare('UPDATE app_sessions SET ended = ?, last_seen = ? WHERE id = ?'),
-    profile: db.prepare(`SELECT u.uid, u.name, u.created, u.seen,
-      COUNT(DISTINCT CASE WHEN m.finished > 0 AND json_extract(r.value, '$.uid') = u.uid THEN m.id END) AS games,
-      COALESCE(SUM(CASE WHEN json_extract(r.value, '$.uid') = u.uid AND json_extract(r.value, '$.rank') = 1
-        AND (SELECT COUNT(*) FROM json_each(m.result, '$.rows') z WHERE json_extract(z.value, '$.rank') = 1) = 1 THEN 1 ELSE 0 END), 0) AS wins,
-      COALESCE(SUM(CASE WHEN json_extract(r.value, '$.uid') = u.uid AND json_extract(r.value, '$.rank') = 1
-        AND (SELECT COUNT(*) FROM json_each(m.result, '$.rows') z WHERE json_extract(z.value, '$.rank') > 1) = 0 THEN 1 ELSE 0 END), 0) AS draws,
-      COALESCE(SUM(CASE WHEN json_extract(r.value, '$.uid') = u.uid AND json_extract(r.value, '$.rank') > 1 THEN 1 ELSE 0 END), 0) AS losses
-      FROM users u LEFT JOIN matches m ON m.result IS NOT NULL
-      LEFT JOIN json_each(m.result, '$.rows') r ON 1=1 WHERE u.uid = ? GROUP BY u.uid`),
-    adminUsers: db.prepare('SELECT COUNT(*) AS users, COUNT(CASE WHEN created >= ? THEN 1 END) AS new_users FROM users'),
-    adminSessions: db.prepare('SELECT COUNT(*) AS sessions, COALESCE(SUM(active_ms), 0) AS active_ms FROM app_sessions WHERE started >= ?'),
+    touchSession: db.prepare(`UPDATE app_sessions SET last_seen = MAX(last_seen, $now),
+      active_ms = active_ms + MIN($active, MAX(0, $now - last_seen)) WHERE id = $id AND ended IS NULL`),
+    endSession: db.prepare(`UPDATE app_sessions SET ended = MAX(last_seen, $now), last_seen = MAX(last_seen, $now)
+      WHERE id = $id AND ended IS NULL`),
+    addTraining: db.prepare(`INSERT INTO training_results(uid, id, level, player_points, bot_points, finished)
+      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(uid, id) DO NOTHING`),
+    profile: db.prepare(`SELECT COUNT(*) AS games,
+      COUNT(CASE WHEN rank = 1 AND leaders = 1 THEN 1 END) AS wins,
+      COUNT(CASE WHEN rank = 1 AND leaders > 1 THEN 1 END) AS draws,
+      COUNT(CASE WHEN rank > 1 THEN 1 END) AS losses
+      FROM (
+        SELECT json_extract(r.value, '$.rank') AS rank,
+          (SELECT COUNT(*) FROM json_each(m.result, '$.rows') z WHERE json_extract(z.value, '$.rank') = 1) AS leaders
+        FROM matches m JOIN json_each(m.result, '$.rows') r
+        WHERE m.status = 'completed' AND m.finished > 0 AND json_extract(r.value, '$.uid') = ?
+      )`),
+    trainingProfile: db.prepare(`SELECT COUNT(*) AS trainingGames,
+      COUNT(CASE WHEN player_points > bot_points THEN 1 END) AS trainingWins,
+      COUNT(CASE WHEN player_points = bot_points THEN 1 END) AS trainingDraws,
+      COUNT(CASE WHEN player_points < bot_points THEN 1 END) AS trainingLosses
+      FROM training_results WHERE uid = ?`),
   };
   return {
     raw: db,
@@ -66,21 +113,42 @@ export function openDb(file) {
     roomByChat: chatId => q.roomByChat.get(chatId),
     addRoom: (code, host, chatId, settings) => q.addRoom.run(code, host, chatId, JSON.stringify(settings), Date.now()),
     saveRoom: (code, settings, host) => q.saveSettings.run(JSON.stringify(settings), host, code),
-    saveMatch(code, result, rows) {
-      const month = new Date().toISOString().slice(0, 7);
+    startMatch: code => q.startMatch.run(code, Date.now()).lastInsertRowid,
+    abortMatch: id => id == null ? 0 : q.abortMatch.run(Date.now(), id).changes,
+    abortOpenMatches: () => q.abortOpenMatches.run(Date.now()).changes,
+    saveMatch(code, result, rows, id) {
+      const now = Date.now();
+      const month = new Date(now).toISOString().slice(0, 7);
       db.exec('BEGIN');
       try {
-        q.addMatch.run(code, Date.now(), JSON.stringify(result));
-        for (const r of rows) q.addScore.run(code, r.uid, month, r.points, r.win ? 1 : 0, r.points);
+        const json = JSON.stringify(result);
+        const saved = id == null ? q.addMatch.run(code, now, json) : q.completeMatch.run(now, json, id, code);
+        if (saved.changes) {
+          for (const r of rows) q.addScore.run(code, r.uid, month, r.points, r.win ? 1 : 0, r.points);
+        }
         db.exec('COMMIT');
+        return !!saved.changes;
       } catch (e) { db.exec('ROLLBACK'); throw e; }
     },
     season: code => q.season.all(code, new Date().toISOString().slice(0, 7)),
     addReport: (uid, text, context) => q.addReport.run(uid, Date.now(), text, JSON.stringify(context)),
     startSession: uid => { const now = Date.now(); return q.addSession.run(uid, now, now).lastInsertRowid; },
-    touchSession: (id, activeMs = 0) => q.touchSession.run(Date.now(), Math.max(0, Math.min(60000, activeMs)), id),
-    endSession: id => q.endSession.run(Date.now(), Date.now(), id),
-    profile: uid => q.profile.get(uid) || { uid, games: 0, wins: 0, losses: 0 },
-    adminSummary: (since = 0) => ({ users: q.adminUsers.get(since), sessions: q.adminSessions.get(since) }),
+    touchSession: (id, activeMs = 0) => q.touchSession.run({ $now: Date.now(), $id: id,
+      $active: Number.isFinite(activeMs) ? Math.max(0, Math.min(60000, Math.trunc(activeMs))) : 0 }),
+    endSession: id => q.endSession.run({ $now: Date.now(), $id: id }),
+    saveTraining(uid, { id, level, playerPoints, botPoints }) {
+      if (typeof uid !== 'string' || !uid || typeof id !== 'string' || !id || id.length > 128 ||
+          !['easy', 'medium', 'hard'].includes(level) ||
+          ![playerPoints, botPoints].every(x => Number.isSafeInteger(x) && x >= 0)) {
+        throw new TypeError('Invalid training result');
+      }
+      return !!q.addTraining.run(uid, id, level, playerPoints, botPoints, Date.now()).changes;
+    },
+    profile: uid => {
+      const user = q.getUser.get(uid);
+      const identity = user ? { uid, name: user.name, created: user.created, seen: user.seen } : { uid };
+      return { ...identity, ...q.profile.get(uid), ...q.trainingProfile.get(uid) };
+    },
+    adminSummary: (since = 0) => readAnalytics(db, since),
   };
 }

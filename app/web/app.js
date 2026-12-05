@@ -1,4 +1,4 @@
-// Клиент «Триквиза»: комнаты для друзей. Работает в браузере и как Telegram Mini App.
+// Клиент «Триквиза»: сетевые матчи и профиль. Работает в браузере и как Telegram Mini App.
 // Всё решает сервер; здесь только отрисовка и ввод.
 
 const $ = id => document.getElementById(id);
@@ -31,22 +31,31 @@ const S = {
   ws: null, ready: false, hello: null, uid: store.get('uid'), name: store.get('name') || '',
   room: null, profile: null, offset: 0, n: 0, pending: new Map(), tries: 0,
   msg: '', msgKind: '', options: null, draft: '', draftKey: '', joinErr: '', busy: false,
+  waiting: false, queueBusy: false, profileOpen: false,
   wantRoom: new URLSearchParams(location.search).get('room') || store.get('room'),
 };
 const now = () => Date.now() + S.offset;
+const fromTraining = new URLSearchParams(location.search).get('from') === 'training';
+const trainingHref = '/training' + (tgData ? location.hash : '');
 
 function connect() {
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   S.ws = ws;
-  ws.onopen = () => { S.tries = 0; ws.send(JSON.stringify({ t: 'hello', uid: S.uid, name: S.name, initData: tgData })); };
+  ws.onopen = () => { S.tries = 0; ws.send(JSON.stringify({ t: 'hello', uid: /^tg\d+$/.test(S.uid || '') ? null : S.uid, name: S.name, initData: tgData })); };
   ws.onmessage = e => {
     let m; try { m = JSON.parse(e.data); } catch { return; }
     if (m.t === 'hello') onHello(m);
     else if (m.t === 'room') onRoom(m.room);
+    else if (m.t === 'queue' && typeof m.waiting === 'boolean') {
+      S.waiting = m.waiting && !S.room;
+      if (!S.room) render();
+    }
     else if (m.t === 'res' && S.pending.has(m.i)) { S.pending.get(m.i)(m); S.pending.delete(m.i); }
   };
   ws.onclose = () => {
-    S.ready = false;
+    S.ready = false; resetActivity();
+    S.waiting = false; S.queueBusy = false;
+    if (!S.room) render();
     for (const r of S.pending.values()) r({ error: 'Нет связи с сервером' });
     S.pending.clear();
     banner('Связь потеряна, переподключаемся…');
@@ -55,28 +64,36 @@ function connect() {
 }
 function send(t, body = {}) {
   return new Promise(res => {
-    if (!S.ready && t !== 'hello') return res({ error: 'Нет связи с сервером' });
+    if (!S.ready || S.ws?.readyState !== WebSocket.OPEN) return res({ error: 'Нет связи с сервером' });
     const i = ++S.n;
-    S.pending.set(i, res);
-    S.ws.send(JSON.stringify({ t, i, ...body }));
+    const timeout = setTimeout(() => {
+      S.pending.delete(i);
+      res({ error: 'Сервер не ответил. Попробуйте ещё раз.' });
+    }, 8000);
+    S.pending.set(i, m => { clearTimeout(timeout); res(m); });
+    try { S.ws.send(JSON.stringify({ t, i, ...body })); }
+    catch { S.pending.get(i)({ error: 'Нет связи с сервером' }); S.pending.delete(i); }
   });
 }
 function banner(text) { const b = $('banner'); b.hidden = !text; b.textContent = text || ''; }
 
 async function onHello(m) {
+  const firstHello = !S.hello;
   S.hello = m; S.uid = m.uid; S.profile = m.profile || null; S.ready = true;
-  store.set('uid', m.uid);
+  resetActivity();
+  flushTraining();
+  if (!tgData || m.telegram) store.set('uid', m.uid);
   if (m.name) { S.name = m.name; store.set('name', m.name); }
   else if (S.name) { const r = await send('name', { name: S.name }); if (r.error) S.name = ''; }
   banner('');
-  const code = m.startParam || S.wantRoom;
-  if (code && S.name) await join(code, true);
+  if (firstHello && !fromTraining && m.startParam) S.wantRoom = m.startParam;
+  if (S.wantRoom && S.name) await join(S.wantRoom, true);
   else render();
 }
 function onRoom(room) {
   const prev = S.room;
   S.offset = room.serverNow - Date.now();
-  S.room = room;
+  S.room = room; S.wantRoom = room.code; S.waiting = false; S.profileOpen = false;
   store.set('room', room.code);
   // новый раунд или этап — чистим ввод и подсказки
   const key = room.phase + (room.round ? room.round.n : '') + (room.final ? room.final.stage : '');
@@ -87,12 +104,56 @@ function onRoom(room) {
 async function join(code, quiet) {
   const r = await send('join', { code });
   if (r.error) {
+    if (quiet) S.room = null;
     S.wantRoom = null; store.set('room', null);
     if (!quiet) S.joinErr = r.error;
     render();
   }
   return r;
 }
+
+async function changeQueue(t) {
+  if (!S.ready || S.queueBusy || S.room) return;
+  S.queueBusy = true; S.joinErr = ''; render();
+  const r = await send(t);
+  S.queueBusy = false;
+  if (!S.room && r.error) S.joinErr = r.error;
+  render();
+}
+
+// Тренировка может быть закрыта до ответа сервера. Досылаем результаты в той же учётной записи.
+let syncingTraining = false;
+async function flushTraining() {
+  if (syncingTraining || !S.ready || (tgData && !S.hello.telegram)) return;
+  const ws = S.ws, prefix = `tk-training-outbox:${S.uid}:`;
+  syncingTraining = true;
+  let synced = false;
+  try {
+    const keys = Object.keys(localStorage).filter(k => k.startsWith(prefix));
+    for (const key of keys) {
+      if (!S.ready || S.ws !== ws) break;
+      let result;
+      try { result = JSON.parse(localStorage.getItem(key)); } catch { continue; }
+      if (!result || key !== prefix + result.id) continue;
+      const { id, level, playerPoints, botPoints } = result;
+      const r = await send('training_result', { id, level, playerPoints, botPoints });
+      if (r.ok !== true) break;
+      localStorage.removeItem(key); synced = true;
+      await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    if (synced && S.profileOpen && S.ws === ws) await refreshProfile();
+  } catch { /* локальное хранилище недоступно */ }
+  finally {
+    syncingTraining = false;
+    if (S.ready && S.ws !== ws) flushTraining();
+  }
+}
+window.addEventListener('online', flushTraining);
+window.addEventListener('pageshow', flushTraining);
+window.addEventListener('storage', e => {
+  if (e.newValue && e.key?.startsWith(`tk-training-outbox:${S.uid}:`)) flushTraining();
+});
+setInterval(flushTraining, 30000);
 
 // ---------- отрисовка ----------
 // Экран — список блоков. Обновляются только изменившиеся блоки: когда отвечает друг,
@@ -117,7 +178,7 @@ function render() {
   if (!S.hello) return paint('<p class="wait">Подключаемся к игре…</p>');
   if (!S.name) return renderName();
   const r = S.room;
-  if (!r) return renderHome();
+  if (!r) return S.profileOpen ? renderProfile() : renderHome();
   const me = r.players.find(p => p.uid === r.me);
   if (me?.spectator && (r.phase === 'round' || r.phase === 'final')) return renderSpectator();
   ({ lobby: renderLobby, round: renderRound, final: renderFinal, results: renderResults })[r.phase]();
@@ -126,7 +187,7 @@ function render() {
 function hero() {
   const card = (n, c1, c2, i) => `<div class="card deal" style="--c1:${c1};--c2:${c2};--i:${i}"><div class="stripes"></div><div class="plate">${n}</div></div>`;
   return `<header class="hero"><div class="hand hero-hand">${card('Барселона', '#A50044', '#004D98', 0)}${card('Зенит', '#0089CF', '#FFFFFF', 1)}${card('Арсенал', '#EF0107', '#FFFFFF', 2)}</div>
-    <h1>Триквиз</h1><p class="lead">Назовите футболиста, который играл за все три клуба. Играйте с друзьями — до восьми человек в комнате.</p></header>`;
+    <h1>Триквиз</h1><p class="lead">Назовите футболиста, который играл за все три клуба. Играйте один на один или с друзьями — до восьми человек в комнате.</p></header>`;
 }
 function renderName() {
   paint(`${hero()}<section><h2>Как вас зовут?</h2><p class="sub">Это имя увидят друзья в комнате.</p>
@@ -142,35 +203,49 @@ function renderName() {
     $('nm').focus();
   });
 }
+async function refreshProfile() {
+  const r = await send('profile');
+  if (r.profile) S.profile = r.profile;
+  if (S.profileOpen && !S.room) render();
+}
 function renderProfile() {
   const p = S.profile || {};
-  const games = p.games || 0, wins = p.wins || 0, draws = p.draws || 0, losses = p.losses || 0;
-  paint(`${nav('Мой профиль')}<section><h2>${esc(S.name)}</h2>
-    <div class="tablewrap"><table class="season"><tbody>
-      <tr><td>Сыграно игр</td><td>${games}</td></tr><tr><td>Побед</td><td>${wins}</td></tr>
-      <tr><td>Ничьих</td><td>${draws}</td></tr><tr><td>Поражений</td><td>${losses}</td></tr>
-    </tbody></table></div><p class="sub">Статистика сетевых матчей. Тренировки с ботом будут добавлены в профиль следующим этапом.</p>
-    <button class="btn ghost wide" id="backHome">← В главное меню</button></section>`, () => { $('backHome').onclick = () => renderHome(); });
+  const stats = (title, values) => `<section><h3>${title}</h3><div class="tablewrap"><table class="season" aria-label="${title}"><tbody>
+    ${['Сыграно игр', 'Побед', 'Ничьих', 'Поражений'].map((label, i) => `<tr><th scope="row">${label}</th><td>${Number(values[i]) || 0}</td></tr>`).join('')}
+    </tbody></table></div></section>`;
+  paint(`<h1>Мой профиль</h1><h2>${esc(S.name)}</h2>
+    ${stats('Сетевые матчи', [p.games, p.wins, p.draws, p.losses])}
+    ${stats('Тренировки с ботом', [p.trainingGames, p.trainingWins, p.trainingDraws, p.trainingLosses])}
+    <button class="btn ghost wide" id="backHome">← В главное меню</button>`, () => {
+    $('backHome').onclick = () => { S.profileOpen = false; render(); };
+  });
 }
 function renderHome() {
+  const queueDisabled = !S.ready || S.queueBusy ? 'disabled' : '';
+  const friendsDisabled = !S.ready || S.waiting || S.queueBusy ? 'disabled' : '';
   paint(`${hero()}
     <p class="hello"><span>Вы играете как <b>${esc(S.name)}</b></span>${S.hello.telegram ? '' : '<button class="sup-link" id="rename">изменить</button>'}</p>
     <section class="stack" style="margin-top:18px">
-      <button class="btn wide" id="create">Создать комнату</button>
+      ${S.waiting ? `<p class="wait queue-status" role="status">Ищем соперника…</p>
+        <button class="btn ghost wide" id="queueCancel" ${queueDisabled}>Отменить поиск</button>` :
+        `<button class="btn wide" id="queueJoin" ${queueDisabled}>Случайный соперник · 1 на 1</button>`}
+      <button class="btn ghost wide" id="create" ${friendsDisabled}>Создать комнату</button>
       <button class="btn ghost wide" id="profile">Мой профиль</button>
       <p class="or">или войдите по коду от друзей</p>
       <form id="jf" class="row"><label for="code" class="sr">Код комнаты</label>
         <input id="code" class="field code" maxlength="8" autocomplete="off" autocapitalize="characters" placeholder="Код" value="">
-        <button class="btn">Войти</button></form>
+        <button class="btn" ${friendsDisabled}>Войти</button></form>
       <p class="err" aria-live="polite">${esc(S.joinErr)}</p>
     </section>
     <section><h2>Тренировка</h2><p class="sub">Разминка перед игрой с друзьями: один на один с ботом, три уровня сложности.</p>
-      <a class="btn ghost wide" style="display:block;text-align:center;text-decoration:none" href="/training">Тренироваться с ботом</a></section>
+      ${S.waiting || S.queueBusy ? '<button class="btn ghost wide" disabled>Тренироваться с ботом</button>' : `<a class="btn ghost wide home-link" href="${esc(trainingHref)}">Тренироваться с ботом</a>`}</section>
     <button class="sup-off" disabled title="Скоро появится">Сообщить об ошибке · скоро</button>`, () => {
+    if ($('queueJoin')) $('queueJoin').onclick = () => changeQueue('queue_join');
+    if ($('queueCancel')) $('queueCancel').onclick = () => changeQueue('queue_cancel');
     $('create').onclick = async () => { S.joinErr = ''; const r = await send('create'); if (r.error) { S.joinErr = r.error; render(); } };
-    $('profile').onclick = async () => { const r = await send('profile'); if (!r.error) { S.profile = r.profile; renderProfile(); } };
-    $('jf').onsubmit = async e => { e.preventDefault(); const c = $('code').value.trim(); if (!c) return; S.joinErr = ''; await join(c, false); };
-    $('rename') && ($('rename').onclick = () => { S.name = ''; render(); });
+    $('profile').onclick = () => { S.profileOpen = true; render(); refreshProfile(); };
+    $('jf').onsubmit = async e => { e.preventDefault(); if (!S.ready || S.waiting || S.queueBusy) return; const c = $('code').value.trim(); if (!c) return; S.joinErr = ''; await join(c, false); };
+    $('rename') && ($('rename').onclick = () => { if (!S.waiting && !S.queueBusy) { S.name = ''; render(); } });
   });
 }
 function nav(title) {
@@ -185,7 +260,7 @@ function bindExit(inMatch) {
       return;
     }
     await send('leave'); S.room = null; S.wantRoom = null; store.set('room', null);
-    history.replaceState(null, '', location.pathname); render();
+    history.replaceState(null, '', location.pathname + (fromTraining ? '?from=training' : '') + location.hash); render();
   };
 }
 function inviteLink(code) {
@@ -366,9 +441,37 @@ function tick() {
   bar.parentElement.classList.toggle('low', left < 5000);
 }
 setInterval(tick, 200);
-// Оцениваем активное время только для видимой вкладки, не записывая содержимое игры.
-setInterval(() => {
-  if (document.visibilityState === 'visible' && S.ready) send('activity', { activeMs: 30000 });
-}, 30000);
+// Считаем время после реального ввода, только пока окно игры видно и подключено.
+const idleMs = 30000;
+let lastInput = -Infinity, activityAt = performance.now(), activeMs = 0;
+let activityVisible = document.visibilityState === 'visible';
+function resetActivity() {
+  lastInput = -Infinity; activityAt = performance.now(); activeMs = 0;
+}
+function countActivity(at) {
+  if (S.ready && activityVisible) {
+    activeMs += Math.max(0, Math.min(at, lastInput + idleMs) - activityAt);
+  }
+  activityAt = at;
+}
+function reportActivity() {
+  countActivity(performance.now());
+  const ms = Math.min(30000, Math.floor(activeMs));
+  if (ms > 0 && S.ready) { activeMs = 0; send('activity', { activeMs: ms }); }
+}
+for (const type of ['pointerdown', 'keydown', 'input', 'wheel', 'click']) {
+  window.addEventListener(type, e => {
+    if (!e.isTrusted || !S.ready || !activityVisible) return;
+    const at = performance.now(); countActivity(at); lastInput = at;
+  }, { capture: true, passive: true });
+}
+document.addEventListener('visibilitychange', () => {
+  reportActivity();
+  activityVisible = document.visibilityState === 'visible';
+  lastInput = -Infinity;
+});
+window.addEventListener('pagehide', () => { reportActivity(); resetActivity(); activityVisible = false; });
+window.addEventListener('pageshow', () => { activityVisible = document.visibilityState === 'visible'; });
+setInterval(reportActivity, 30000);
 
 connect();

@@ -68,8 +68,40 @@ test('матч вчетвером от лобби до итогов', { timeout:
     assert.equal(res.results.rounds.length, 5);
     assert.ok(res.results.final.name);
     assert.equal(res.season.length, 4, 'сезон комнаты записан');
+    for (const x of [a,b,c,d]) {
+      const p = (await x.send('profile')).profile;
+      assert.equal(p.games, 1);
+      assert.equal(p.wins + p.draws + p.losses, 1);
+    }
     assert.ok((await a.send('lobby')).ok);
     await b.until(x => x.phase === 'lobby');
     for (const x of [a, b, c, d]) x.ws.close();
   } finally { srv.kill(); }
+});
+
+
+test('случайный соперник, отмена поиска и сохранение тренировки', { timeout: 20000 }, async () => {
+  const srv = spawn(process.execPath, ['server/server.mjs'], {
+    env: { ...process.env, PORT, DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'tk-queue-')), TEST_FAST: '1', BOT_TOKEN: '' }, stdio: ['ignore','pipe','inherit'] });
+  const clients = [];
+  try {
+    await new Promise(r => srv.stdout.on('data', d => String(d).includes('Слушаю') && r()));
+    const [a,b,c] = ['Аня','Боря','Вика'].map(client); clients.push(a,b,c);
+    await Promise.all(clients.map(x => x.ready));
+    assert.ok((await a.send('queue_join')).ok);
+    assert.ok((await a.send('queue_cancel')).ok);
+    assert.ok((await b.send('queue_join')).ok);
+    assert.ok((await c.send('queue_join')).ok);
+    const r = await b.until(x => x.phase === 'round');
+    await c.until(x => x.phase === 'round');
+    assert.equal(r.players.length, 2);
+    assert.equal(a.room, null);
+    const training = {id:'test-1',level:'medium',playerPoints:20,botPoints:10};
+    assert.ok((await a.send('training_result',training)).ok);
+    assert.ok((await a.send('training_result',training)).ok);
+    const p = (await a.send('profile')).profile;
+    assert.equal(p.trainingGames,1); assert.equal(p.trainingWins,1);
+    assert.equal((await b.send('profile')).profile.trainingGames,0);
+    await b.send('leave'); await c.send('leave');
+  } finally { for (const x of clients) x.ws.close(); srv.kill(); }
 });

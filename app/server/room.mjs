@@ -11,7 +11,7 @@ const ANSWER_TIMES = [15, 30, 45, 60];
 export const DEFAULT_SETTINGS = { level: 'medium', answerTime: 30, finalTime: 45 };
 
 export class Room {
-  constructor(code, { engine, hostUid, chatId = null, settings = {}, onChange, onFinished }) {
+  constructor(code, { engine, hostUid, chatId = null, settings = {}, onChange, onStarted, onAborted, onFinished }) {
     this.code = code;
     this.E = engine;
     this.hostUid = hostUid;
@@ -20,9 +20,12 @@ export class Room {
     this.members = new Map();        // uid -> {uid, name, online, spectator}
     this.phase = 'lobby';
     this.match = null;
+    this.matchId = null;
     this.results = null;
     this.timer = null;
     this.onChange = onChange || (() => {});
+    this.onStarted = onStarted || (() => {});
+    this.onAborted = onAborted || (() => {});
     this.onFinished = onFinished || (() => {});
     this.emptySince = Date.now();
   }
@@ -50,8 +53,7 @@ export class Room {
     if (!online && uid === this.hostUid) this.#passHost();
     if (online && !this.members.get(this.hostUid)?.online) this.hostUid = uid;
     if (!this.onlineCount()) this.emptySince = Date.now();
-    this.#checkProgress();
-    this.changed();
+    if (!this.#checkProgress()) this.changed();
   }
   leave(uid) {
     if (!this.members.has(uid)) return;
@@ -59,8 +61,7 @@ export class Room {
     else this.members.get(uid).online = false;
     if (uid === this.hostUid) this.#passHost();
     if (!this.onlineCount()) this.emptySince = Date.now();
-    this.#checkProgress();
-    this.changed();
+    if (!this.#checkProgress()) this.changed();
   }
   #passHost() {
     const next = [...this.members.values()].find(m => m.online && !m.spectator) || [...this.members.values()].find(m => m.online);
@@ -96,6 +97,12 @@ export class Room {
       pending: new Map(),            // uid -> pid[], варианты «может быть, вы имели в виду»
       final: null,
     };
+    try {
+      this.matchId = this.onStarted(this) ?? null;
+    } catch (e) {
+      this.match = null;
+      throw e;
+    }
     this.results = null;
     this.#startRound(0);
     return { ok: true };
@@ -246,7 +253,8 @@ export class Room {
   }
   // Кто-то ушёл со связи — не ждём его, если остальные уже ответили.
   #checkProgress() {
-    if (!this.match || !this.#active().length) return;
+    if (!this.match) return;
+    if (!this.#active().length) return this.abort();
     if (this.phase === 'round' && !this.#round().ended) {
       const r = this.#round();
       if (this.#active().every(u => r.answers.has(u))) this.#endRound();
@@ -256,9 +264,29 @@ export class Room {
     }
   }
 
+  // В матче больше нет игроков (зрители его не продолжают).
+  abort() {
+    if (this.phase !== 'round' && this.phase !== 'final') return false;
+    clearTimeout(this.timer);
+    this.timer = null;
+    this.match = null;
+    this.results = null;
+    this.phase = 'lobby';
+    for (const [uid, m] of this.members) {
+      if (m.online) m.spectator = false;
+      else this.members.delete(uid);
+    }
+    if (!this.members.get(this.hostUid)?.online) this.#passHost();
+    try { this.onAborted(this); }
+    finally { this.matchId = null; }
+    this.changed();
+    return true;
+  }
+
   // ---------- итоги ----------
   #finish() {
     clearTimeout(this.timer);
+    this.timer = null;
     const M = this.match, F = M.final, E = this.E;
     const rows = M.players.map(uid => {
       const roundPts = M.rounds.map(r => r.answers.get(uid)?.pts || 0);
@@ -290,7 +318,8 @@ export class Room {
     this.match = null;
     for (const m of this.members.values()) m.spectator = false;
     for (const [id, m] of this.members) if (!m.online) this.members.delete(id);
-    this.onFinished(this, result);
+    try { this.onFinished(this, result); }
+    finally { this.matchId = null; }
     this.changed();
   }
   backToLobby(uid) {

@@ -23,11 +23,13 @@ const log = (...a) => console.log(new Date().toISOString(), ...a);
 
 const engine = createEngine(JSON.parse(fs.readFileSync(path.join(here, '../data/game-data.json'), 'utf8')));
 const db = openDb(path.join(ENV.dataDir, 'game.sqlite'));
+db.abortOpenMatches();
 log(`База игроков: ${engine.PL.length}, финальный пул: ${engine.POOL.length}`);
 
 // ---------- комнаты ----------
 const rooms = new Map();               // code -> Room
 const seasons = new Map();             // code -> таблица сезона
+const waiting = new Map();
 const sockets = new Map();             // uid -> Set<conn>
 const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const newCode = () => {
@@ -42,9 +44,11 @@ function makeRoom(code, hostUid, chatId, settings) {
   const room = new Room(code, {
     engine, hostUid, chatId, settings,
     onChange: broadcast,
+    onStarted: r => db.startMatch(r.code),
+    onAborted: r => db.abortMatch(r.matchId),
     onFinished: (r, result) => {
       const winners = result.rows.filter(x => x.rank === 1).length;
-      db.saveMatch(r.code, result, result.rows.map(x => ({ uid: x.uid, points: x.total, win: x.rank === 1 && winners < result.rows.length })));
+      db.saveMatch(r.code, result, result.rows.map(x => ({ uid: x.uid, points: x.total, win: x.rank === 1 && winners === 1 })), r.matchId);
       seasons.delete(r.code);
       db.saveRoom(r.code, r.settings, r.hostUid);
       if (r.chatId && bot) bot.send(r.chatId, resultsText(result)).catch(e => log('Telegram:', e.message));
@@ -80,7 +84,7 @@ setInterval(() => {
   for (const [code, r] of rooms) {
     if (r.onlineCount()) continue;
     const idle = now - r.emptySince;
-    if (idle > (r.phase === 'round' || r.phase === 'final' ? 10 : 30) * 60000) { clearTimeout(r.timer); rooms.delete(code); seasons.delete(code); }
+    if (idle > (r.phase === 'round' || r.phase === 'final' ? 10 : 30) * 60000) { r.abort(); clearTimeout(r.timer); rooms.delete(code); seasons.delete(code); }
   }
 }, 60000).unref();
 
@@ -139,9 +143,15 @@ const ws = attach(server, '/ws', sock => {
   const reply = (i, body) => sock.send(JSON.stringify({ t: 'res', i, ...body }));
   const room = () => (c.code ? rooms.get(c.code) : null);
 
+  const queueState = (x, waiting) => x.sock.send(JSON.stringify({ t: 'queue', waiting }));
+  function cancelQueue() {
+    if (waiting.get(c.uid) === c) waiting.delete(c.uid);
+    queueState(c, false);
+  }
   function enter(code, i) {
     const r = getRoom(code);
     if (!r) return reply(i, { error: 'Комната не найдена. Проверьте код.' });
+    cancelQueue();
     if (c.code && c.code !== code) rooms.get(c.code)?.leave(c.uid);
     c.code = code;
     const res = r.join(c.uid, c.name);
@@ -160,11 +170,12 @@ const ws = attach(server, '/ws', sock => {
     const i = m.i;
     try {
       if (m.t === 'hello') {
+        if (c.uid) return;
         let tg = null;
         if (m.initData) tg = verifyInitData(String(m.initData), ENV.botToken);
         if (tg) { c.uid = 'tg' + tg.id; c.name = db.user(c.uid)?.name || cleanName(tg.name); db.saveUser(c.uid, c.name, tg.id); }
         else {
-          c.uid = UID_RE.test(m.uid) ? m.uid : crypto.randomBytes(12).toString('hex');
+          c.uid = typeof m.uid === 'string' && UID_RE.test(m.uid) && !/^tg\d+$/.test(m.uid) ? m.uid : crypto.randomBytes(12).toString('hex');
           c.name = db.user(c.uid)?.name || cleanName(m.name);
           if (c.name) db.saveUser(c.uid, c.name);
         }
@@ -183,6 +194,29 @@ const ws = attach(server, '/ws', sock => {
           c.name = n; db.saveUser(c.uid, n);
           const r = room(); if (r?.members.has(c.uid)) { r.members.get(c.uid).name = n; r.changed(); }
           return reply(i, { ok: true, name: n });
+        }
+        case 'queue_cancel': cancelQueue(); return reply(i, { ok: true });
+        case 'queue_join': {
+          if (!c.name || c.code) return reply(i, { error: 'Поиск доступен из главного меню' });
+          const existing = waiting.get(c.uid);
+          if (existing && existing !== c) return reply(i, { error: 'Поиск уже открыт в другой вкладке' });
+          const opponent = [...waiting.values()].find(x => x.uid !== c.uid && !x.code);
+          if (!opponent) { waiting.set(c.uid, c); queueState(c, true); return reply(i, { ok: true }); }
+          waiting.delete(opponent.uid); waiting.delete(c.uid);
+          const code = newCode();
+          db.addRoom(code, opponent.uid, null, DEFAULT_SETTINGS);
+          const r = makeRoom(code, opponent.uid, null, DEFAULT_SETTINGS);
+          opponent.code = c.code = code;
+          queueState(opponent, false); queueState(c, false);
+          r.join(opponent.uid, opponent.name); r.join(c.uid, c.name);
+          r.start(opponent.uid);
+          return reply(i, { ok: true, code });
+        }
+        case 'training_result': {
+          if (!db.user(c.uid)) return reply(i, { error: 'Сначала представьтесь' });
+          if (typeof m.id !== 'string' || !m.id || m.id.length > 128 || !['easy','medium','hard'].includes(m.level) || ![m.playerPoints,m.botPoints].every(x => Number.isSafeInteger(x) && x >= 0 && x <= 1000)) return reply(i, { error: 'Некорректный результат тренировки' });
+          db.saveTraining(c.uid, m);
+          return reply(i, { ok: true });
         }
         case 'create': {
           if (!c.name) return reply(i, { error: 'Сначала представьтесь' });
@@ -231,6 +265,7 @@ const ws = attach(server, '/ws', sock => {
   });
 
   sock.on('close', () => {
+    if (waiting.get(c.uid) === c) waiting.delete(c.uid);
     if (c.sessionId) db.endSession(c.sessionId);
     if (!c.uid) return;
     sockets.get(c.uid)?.delete(c);

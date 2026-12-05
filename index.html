@@ -168,6 +168,7 @@ tr.fin td{border-bottom:2px solid var(--ink)}
 .sup textarea{width:100%;font:500 16px/1.4 var(--body);padding:12px;border:2px solid var(--ink);border-radius:12px;background:var(--surface);color:var(--ink);resize:vertical}
 .sup-ctx{font-size:12px;color:var(--muted);margin:6px 2px 0}
 .sup-act{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+.home-link{display:block;text-align:center;text-decoration:none}
 </style>
 </head>
 <body>
@@ -10846,6 +10847,73 @@ function loadStats(){let s=null;try{s=JSON.parse(localStorage.getItem(SKEY));}ca
 function saveStats(s){try{localStorage.setItem(SKEY,JSON.stringify(s));}catch(e){}}
 let STATS=loadStats();
 
+// ---------- синхронизация тренировки (только на серверном маршруте) ----------
+const hostedTraining=/^\/training\/?$/.test(location.pathname)&&/^https?:$/.test(location.protocol);
+const homeLink=hostedTraining?`<a class="btn ghost wide home-link" href="/?from=training${esc(location.hash)}">← В главное меню</a>`:'';
+const trainingSync=hostedTraining?(()=>{
+  const initData=new URLSearchParams(location.hash.slice(1)).get('tgWebAppData');
+  const get=k=>{try{return localStorage.getItem(k);}catch{return null;}};
+  const set=(k,v)=>{try{if(v===null)localStorage.removeItem(k);else localStorage.setItem(k,v);}catch{}};
+  const id=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+  let uid;
+  if(initData){
+    // Непроверенный ID только выбирает локальную очередь; отправка требует подтверждения от сервера.
+    try{const tgId=String(JSON.parse(new URLSearchParams(initData).get('user')).id);if(/^\d+$/.test(tgId))uid='tg'+tgId;}catch{}
+    if(!uid)return null;
+  }else{
+    uid=get('tk-uid');
+    if(!/^[a-z0-9]{16,40}$/.test(uid||'')||/^tg\d+$/.test(uid)){uid=id();set('tk-uid',uid);}
+  }
+  const prefix='tk-training-outbox:'+uid+':',memory=new Map();
+  function next(){
+    for(const result of memory.values())return result;
+    try{for(let j=0;j<localStorage.length;j++){
+      const key=localStorage.key(j);
+      if(!key?.startsWith(prefix))continue;
+      try{const result=JSON.parse(get(key));if(result&&key===prefix+result.id)return result;}catch{}
+    }}catch{}
+    return null;
+  }
+  let ws,retry,tries=0;
+  function flush(){
+    if(ws||retry||!next())return;
+    const socket=ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws`);
+    let current,i=0,timeout=setTimeout(()=>socket.close(),8000);
+    const sendNext=()=>{
+      current=next();
+      if(!current){socket.close();return;}
+      timeout=setTimeout(()=>socket.close(),8000);
+      const {id,level,playerPoints,botPoints}=current;
+      socket.send(JSON.stringify({t:'training_result',i:++i,id,level,playerPoints,botPoints}));
+    };
+    socket.onopen=()=>socket.send(JSON.stringify({t:'hello',uid:initData?null:uid,name:initData?'':get('tk-name')||'',initData}));
+    socket.onmessage=e=>{
+      let m;try{m=JSON.parse(e.data);}catch{return;}
+      if(m.t==='hello'&&!i){
+        clearTimeout(timeout);
+        if(m.uid!==uid||(initData&&!m.telegram)){socket.close();return;}
+        sendNext();
+      }else if(m.t==='res'&&current&&m.i===i){
+        clearTimeout(timeout);
+        if(m.ok!==true){socket.close();return;}
+        set(prefix+current.id,null);memory.delete(current.id);tries=0;
+        // Не высылаем очередь одним пакетом: у WS есть ограничение частоты запросов.
+        timeout=setTimeout(()=>{if(socket.readyState===WebSocket.OPEN)sendNext();},300);
+      }
+    };
+    socket.onclose=()=>{
+      clearTimeout(timeout);ws=null;
+      if(next())retry=setTimeout(()=>{retry=null;flush();},Math.min(30000,1000*2**Math.min(tries++,5)));
+    };
+  }
+  window.addEventListener('online',()=>{clearTimeout(retry);retry=null;flush();});
+  flush();
+  return (level,playerPoints,botPoints)=>{
+    const result={id:id(),level,playerPoints,botPoints};
+    set(prefix+result.id,JSON.stringify(result));memory.set(result.id,result);flush();
+  };
+})():null;
+
 // ---------- состояние ----------
 let G=null,timer=null;
 const app=document.getElementById('app');
@@ -10877,7 +10945,7 @@ function tick(){
     const left=Math.max(0,F.deadline-now);if(G.L.ftime)updTimer(left,G.L.ftime*1000);
     const userOk=F.userDone||F.userMoved;
     if(left<=0||(userOk&&F.botMoved&&!F.advancing)){
-      if(left>0){F.advancing=true;setTimeout(()=>{F.advancing=false;nextStage();},700);}else nextStage();
+      if(left>0){F.advancing=true;setTimeout(()=>{if(G.screen==='final'&&G.final===F){F.advancing=false;nextStage();}},700);}else nextStage();
     }
   }
 }
@@ -11006,7 +11074,7 @@ function commitGuess(id){
   const F=G.final;if(F.userDone||F.userMoved||F.over)return;
   if(id===F.f.p.id){F.userDone=true;F.userMoved=true;F.userStage=F.stage;
     F.msg=`Верно, это ${F.f.p.ru}! +${ptsWord(fpts(F.f,F.stage))}. Подводим итоги…`;
-    F.over=true;clearInterval(timer);render();setTimeout(showResults,1400);return;}
+    F.over=true;clearInterval(timer);render();setTimeout(()=>{if(G.screen==='final'&&G.final===F)showResults();},1400);return;}
   else{F.userMoved=true;const g=BYPID.get(id)||PL[id];F.tries.push({name:PL[id].ru,cmp:compare(g,F.f)});
     F.msg=`${PL[id].ru} — неверно. Сравнение добавлено ниже. Следующая попытка на следующем этапе.`;}
   render();
@@ -11111,11 +11179,11 @@ function showResults(){
   const u=G.rounds.reduce((s,r)=>s+r.userPts,0),b=G.rounds.reduce((s,r)=>s+r.botPts,0);
   const uf=fpts(F.f,F.userStage),bf=fpts(F.f,F.botStage);
   const ut=u+uf,bt=b+bf;let res=Math.sign(ut-bt);
-  if(!res){const u5=G.rounds.filter(r=>r.userPts>=5).length,b5=G.rounds.filter(r=>r.botPts>=5).length;res=Math.sign(u5-b5)||Math.sign(uf-bf);}
+  if(!res&&!hostedTraining){const u5=G.rounds.filter(r=>r.userPts>=5).length,b5=G.rounds.filter(r=>r.botPts>=5).length;res=Math.sign(u5-b5)||Math.sign(uf-bf);}
   Object.assign(G,{ut,bt,uf,bf,res,screen:'results'});
   if(!G.saved){G.saved=true;STATS.played++;
     if(res>0){STATS.wins[G.level]++;STATS.prog[G.level]++;if(STATS.prog[G.level]>=G.L.need){STATS.prog[G.level]=0;STATS.hints++;G.gotHint=true;}}
-    saveStats(STATS);}
+    saveStats(STATS);trainingSync?.(G.level,ut,bt);}
   render();
 }
 
@@ -11149,6 +11217,7 @@ function renderMenu(){
     <h1>Триквиз</h1>
     <p class="lead">Назовите фамилию футболиста, который играл за все три клуба. Тренировка с ботом: 5 раундов и финальный раунд.</p>
   </header>
+  ${homeLink}
   <section><h2>Лиги</h2>
     <p class="sub">Тройки клубов собираются только из выбранных чемпионатов.</p>
     <div class="leagues">${LEAGUES.map(l=>`<button class="chip lg${on.has(l.id)?' on':''}" data-lg="${l.id}" aria-pressed="${on.has(l.id)}">${l.name}</button>`).join('')}</div>
@@ -11231,7 +11300,7 @@ function renderResults(){
   <div class="tablewrap"><table><thead><tr><th></th><th>Клубы</th><th>Вы</th><th>Бот</th></tr></thead><tbody>${rows}
     <tr class="fin"><td class="rn">Ф</td><td>Загадан: <b>${esc(F.f.p.ru)}</b></td>
     <td>${st(F.userStage)}<b class="p">${G.uf}</b></td><td>${st(F.botStage)}<b class="p">${G.bf}</b></td></tr></tbody></table></div>
-  <div class="actions"><button class="btn wide" id="again">Ещё матч</button><button class="btn ghost wide" id="menu">Сменить уровень</button></div>
+  <div class="actions"><button class="btn wide" id="again">Ещё матч</button><button class="btn ghost wide" id="menu">Сменить уровень</button>${homeLink}</div>
   <p class="sup-foot">Что-то посчитано неверно? <button class="sup-link" data-support disabled title="Скоро появится">Сообщить об ошибке</button></p>`;
   document.getElementById('again').onclick=()=>newGame(G.level);
   document.getElementById('menu').onclick=()=>{G.screen='menu';render();};

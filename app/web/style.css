@@ -197,3 +197,6 @@ tr.fin td{border-bottom:2px solid var(--ink)}
 .rnd .ans b{font-family:var(--display)}
 .sup-off{display:block;margin:22px auto 0;background:none;border:0;color:var(--muted);text-decoration:underline;font-size:13px;opacity:.5}
 #invmsg:empty{display:none}
+
+.home-link{display:block;text-align:center;text-decoration:none}
+.queue-status{margin:0}
