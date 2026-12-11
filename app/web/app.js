@@ -31,8 +31,7 @@ const S = {
   ws: null, ready: false, hello: null, uid: store.get('uid'), name: store.get('name') || '',
   room: null, profile: null, offset: 0, n: 0, pending: new Map(), tries: 0,
   msg: '', msgKind: '', options: null, draft: '', draftKey: '', joinErr: '', busy: false,
-  waiting: false, queueBusy: false, profileOpen: false,
-  boardOpen: false, boardKind: 'season', board: null, boardErr: '',
+  waiting: false, queueBusy: false, roomBusy: false, roomCode: '', screen: 'home',
   wantRoom: new URLSearchParams(location.search).get('room') || store.get('room'),
 };
 const now = () => Date.now() + S.offset;
@@ -56,6 +55,7 @@ function connect() {
   ws.onclose = () => {
     S.ready = false; resetActivity();
     S.waiting = false; S.queueBusy = false;
+    if (S.screen === 'queue') S.joinErr = 'Связь потеряна. Повторите поиск после подключения.';
     if (!S.room) render();
     for (const r of S.pending.values()) r({ error: 'Нет связи с сервером' });
     S.pending.clear();
@@ -94,7 +94,7 @@ async function onHello(m) {
 function onRoom(room) {
   const prev = S.room;
   S.offset = room.serverNow - Date.now();
-  S.room = room; S.wantRoom = room.code; S.waiting = false; S.profileOpen = false; S.boardOpen = false;
+  S.room = room; S.wantRoom = room.code; S.waiting = false; S.screen = 'home'; S.joinErr = ''; S.roomCode = '';
   store.set('room', room.code);
   // новый раунд или этап — чистим ввод и подсказки
   const key = room.phase + (room.round ? room.round.n : '') + (room.final ? room.final.stage : '');
@@ -119,6 +119,7 @@ async function changeQueue(t) {
   const r = await send(t);
   S.queueBusy = false;
   if (!S.room && r.error) S.joinErr = r.error;
+  else if (!S.room && t === 'queue_cancel') return openScreen('home');
   render();
 }
 
@@ -142,7 +143,7 @@ async function flushTraining() {
       localStorage.removeItem(key); synced = true;
       await new Promise(resolve => setTimeout(resolve, 300));
     }
-    if (synced && S.profileOpen && S.ws === ws) await refreshProfile();
+    if (synced && S.screen === 'profile' && S.ws === ws) await refreshProfile();
   } catch { /* локальное хранилище недоступно */ }
   finally {
     syncingTraining = false;
@@ -179,7 +180,7 @@ function render() {
   if (!S.hello) return paint('<p class="wait">Подключаемся к игре…</p>');
   if (!S.name) return renderName();
   const r = S.room;
-  if (!r) return S.profileOpen ? renderProfile() : S.boardOpen ? renderBoard() : renderHome();
+  if (!r) return ({ home: renderHome, queue: renderQueue, rooms: renderRooms, profile: renderProfile })[S.screen]();
   const me = r.players.find(p => p.uid === r.me);
   if (me?.spectator && (r.phase === 'round' || r.phase === 'final')) return renderSpectator();
   ({ lobby: renderLobby, round: renderRound, final: renderFinal, results: renderResults })[r.phase]();
@@ -207,19 +208,19 @@ function renderName() {
 async function refreshProfile() {
   const r = await send('profile');
   if (r.profile) S.profile = r.profile;
-  if (S.profileOpen && !S.room) render();
+  if (S.screen === 'profile' && !S.room) render();
 }
 const monthName = period => {
   const [y, m] = String(period || '').split('-').map(Number);
   return y && m ? new Date(Date.UTC(y, m - 1, 15)).toLocaleString('ru-RU', { month: 'long', timeZone: 'UTC' }) : '';
 };
-const placeText = r => r?.place ? `${r.place}-е место` : 'пока нет в рейтинге';
+const average = ({ points, games }) => games ? (points / games).toLocaleString('ru-RU', { maximumFractionDigits: 1 }) : '—';
 function ratingSection(p) {
   const all = p.rating?.all || {}, season = p.rating?.season || {};
-  const row = (title, r) => `<tr><th scope="row">${title}</th><td><b>${Number(r.points) || 0}</b> <small class="sub">· ${placeText(r)}</small></td></tr>`;
+  const row = (title, r) => `<tr><th scope="row">${title}</th><td><b>${Number(r.points) || 0}</b> <small class="sub">очков · ${Number(r.games) || 0} ${plural(Number(r.games) || 0, 'матч', 'матча', 'матчей')} · в среднем: ${average(r)} · лучший результат: ${Number(r.best) || 0}</small></td></tr>`;
   return `<section><h3>Рейтинг онлайн-матчей</h3><div class="tablewrap"><table class="season" aria-label="Рейтинг онлайн-матчей"><tbody>
-    ${row(`Сезон · ${esc(monthName(season.period))}`, season)}${row('За всё время', all)}
-    </tbody></table></div><button class="btn ghost wide" id="openBoard">Таблица лидеров</button></section>`;
+    ${row(season.period ? `Сезон · ${esc(monthName(season.period))}` : 'Текущий сезон', season)}${row('За всё время', all)}
+    </tbody></table></div><p class="sub">В рейтинг идут все очки, набранные в завершённых онлайн-матчах. Победа или поражение не отменяют очки за ответы.</p></section>`;
 }
 function botSection(p) {
   const b = p.bot;
@@ -228,7 +229,7 @@ function botSection(p) {
   return `<section><h3>Рейтинг тренировок с ботом</h3>
     <div class="rank"><div><small>Звание</small><b>${esc(b.rank)}</b></div><div class="rank-pts"><b>${b.points}</b><small>${plural(b.points, 'очко', 'очка', 'очков')}</small></div></div>
     <div class="meter" role="progressbar" aria-label="Прогресс до следующего звания" aria-valuemin="0" aria-valuemax="${b.next ? b.next.points : b.points}" aria-valuenow="${b.points}"><span style="width:${pct}%"></span></div>
-    <p class="sub">${b.next ? `До звания «${esc(b.next.title)}» — ${ptsWord(b.next.points - b.points)}.` : 'Высшее звание получено.'} Очки за каждый матч с ботом идут в рейтинг при любом исходе.</p>
+    <p class="sub">Матчей: ${b.games} · В среднем: ${average(b)} · Лучший результат: ${b.best}. ${b.next ? `До звания «${esc(b.next.title)}» — ${ptsWord(b.next.points - b.points)}.` : 'Высшее звание получено.'} Очки за каждый матч с ботом идут в рейтинг при любом исходе.</p>
     <h3>Достижения · ${b.achievements.filter(a => a.done).length} из ${b.achievements.length}</h3>
     <ul class="ach">${b.achievements.map(a => `<li class="${a.done ? 'done' : ''}"><i aria-hidden="true">${a.done ? '★' : '☆'}</i><div><b>${esc(a.title)}</b><small>${esc(a.desc)}${a.done || a.goal === 1 ? '' : ` · ${a.progress} из ${a.goal}`}</small></div>${a.done ? '<span class="sr">получено</span>' : ''}</li>`).join('')}</ul></section>`;
 }
@@ -243,71 +244,66 @@ function renderProfile() {
     ${botSection(p)}
     ${stats('Тренировки с ботом', [p.trainingGames, p.trainingWins, p.trainingDraws, p.trainingLosses])}
     <button class="btn ghost wide" id="backHome">← В главное меню</button>`, () => {
-    $('backHome').onclick = () => { S.profileOpen = false; render(); };
-    $('openBoard').onclick = () => openBoard('season');
+    $('backHome').onclick = () => openScreen('home');
   });
 }
-async function openBoard(kind) {
-  S.boardOpen = true; S.profileOpen = false; S.boardKind = kind || S.boardKind;
-  if (S.board?.kind !== S.boardKind) S.board = null;
-  S.boardErr = ''; render();
-  const want = S.boardKind, r = await send('leaderboard', { kind: want });
-  if (want !== S.boardKind) return;
-  if (r.board) S.board = r.board; else S.boardErr = r.error || 'Не удалось загрузить рейтинг';
-  if (S.boardOpen && !S.room) render();
-}
-function renderBoard() {
-  const B = S.board, kind = S.boardKind;
-  const tab = (k, t) => `<button data-kind="${k}" aria-pressed="${kind === k}">${t}</button>`;
-  let body;
-  if (S.boardErr) body = `<p class="err">${esc(S.boardErr)}</p>`;
-  else if (!B) body = '<p class="wait">Загружаем рейтинг…</p>';
-  else if (!B.rows.length) body = `<p class="wait">${kind === 'season' ? 'В этом сезоне ещё никто не сыграл. Станьте первым!' : 'Пока никто не сыграл онлайн-матч.'}</p>`;
-  else {
-    const mine = B.rows.some(r => r.uid === S.uid);
-    body = `<div class="tablewrap"><table class="season board"><thead><tr><th>#</th><th>Игрок</th><th>Очков</th><th>Матчей</th><th>Лучший</th></tr></thead><tbody>
-      ${B.rows.map(r => `<tr class="${r.uid === S.uid ? 'me' : ''}"><td>${r.place}</td><td>${esc(r.name)}${r.uid === S.uid ? ' (вы)' : ''}</td><td><b>${r.points}</b></td><td>${r.games}</td><td>${r.best}</td></tr>`).join('')}
-      ${!mine && B.me?.place ? `<tr class="me gap"><td>${B.me.place}</td><td>${esc(S.name)} (вы)</td><td><b>${B.me.points}</b></td><td>${B.me.games}</td><td>${B.me.best}</td></tr>` : ''}
-      </tbody></table></div>
-      ${B.me?.place ? '' : '<p class="sub">Вас пока нет в этой таблице: сыграйте онлайн-матч, и очки попадут в рейтинг.</p>'}`;
-  }
-  const ends = B?.ends ? new Date(B.ends).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : '';
-  paint(`<h1>Рейтинг</h1>
-    <div class="seg tabs" role="group" aria-label="Период">${tab('season', 'Сезон')}${tab('all', 'За всё время')}</div>
-    <p class="sub">${kind === 'season' ? `Сезон длится календарный месяц${B?.kind === 'season' ? ` (${esc(monthName(B.period))}), новый начнётся ${esc(ends)}` : ''}. ` : ''}В рейтинг идут все очки, набранные в онлайн-матчах, — при победе, ничьей и поражении. При равенстве очков выше тот, кто сыграл меньше матчей.</p>
-    ${body}
-    <button class="btn ghost wide" id="backHome">← В главное меню</button>`, () => {
-    app.querySelectorAll('[data-kind]').forEach(b => b.onclick = () => { if (b.dataset.kind !== S.boardKind) openBoard(b.dataset.kind); });
-    $('backHome').onclick = () => { S.boardOpen = false; render(); };
-  });
+function openScreen(screen) {
+  S.screen = screen; S.joinErr = ''; S.roomCode = '';
+  window.scrollTo(0, 0);
+  render();
 }
 function renderHome() {
-  const queueDisabled = !S.ready || S.queueBusy ? 'disabled' : '';
-  const friendsDisabled = !S.ready || S.waiting || S.queueBusy ? 'disabled' : '';
   paint(`${hero()}
     <p class="hello"><span>Вы играете как <b>${esc(S.name)}</b></span>${S.hello.telegram ? '' : '<button class="sup-link" id="rename">изменить</button>'}</p>
     <section class="stack" style="margin-top:18px">
-      ${S.waiting ? `<p class="wait queue-status" role="status">Ищем соперника…</p>
-        <button class="btn ghost wide" id="queueCancel" ${queueDisabled}>Отменить поиск</button>` :
-        `<button class="btn wide" id="queueJoin" ${queueDisabled}>Случайный соперник · 1 на 1</button>`}
-      <button class="btn ghost wide" id="create" ${friendsDisabled}>Создать комнату</button>
-      <div class="row2"><button class="btn ghost" id="board">Рейтинг</button><button class="btn ghost" id="profile">Мой профиль</button></div>
+      <button class="btn wide" id="queueOpen" ${!S.ready ? 'disabled' : ''}>Случайный соперник</button>
+      <button class="btn ghost wide" id="roomsOpen">Создать комнату</button>
+      <a class="btn ghost wide home-link" href="${esc(trainingHref)}">Тренировка с ботом</a>
+      <button class="btn ghost wide" id="profile">Мой профиль</button>
+    </section>`, () => {
+    $('queueOpen').onclick = () => { openScreen('queue'); changeQueue('queue_join'); };
+    $('roomsOpen').onclick = () => openScreen('rooms');
+    $('profile').onclick = () => { openScreen('profile'); refreshProfile(); };
+    $('rename') && ($('rename').onclick = () => { S.name = ''; render(); });
+  });
+}
+function renderQueue() {
+  const status = S.waiting || S.queueBusy || (S.ready && !S.joinErr) ? 'Ищем соперника…' : 'Поиск не запущен';
+  paint(`<h1>Случайный соперник</h1>
+    <p class="wait queue-status" role="status">${status}</p>
+    <p class="err" aria-live="polite">${esc(S.joinErr)}</p>
+    <div class="stack">
+      ${!S.waiting && !S.queueBusy && S.joinErr ? `<button class="btn wide" id="queueRetry" ${!S.ready ? 'disabled' : ''}>Повторить поиск</button>` : ''}
+      <button class="btn ghost wide" id="queueCancel" ${S.queueBusy ? 'disabled' : ''}>Отменить поиск</button>
+    </div>`, () => {
+    if ($('queueRetry')) $('queueRetry').onclick = () => changeQueue('queue_join');
+    $('queueCancel').onclick = () => S.ready ? changeQueue('queue_cancel') : openScreen('home');
+  });
+}
+function renderRooms() {
+  const disabled = !S.ready || S.roomBusy ? 'disabled' : '';
+  const request = async code => {
+    if (!S.ready || S.roomBusy) return;
+    S.roomBusy = true; S.joinErr = ''; render();
+    const r = code ? await join(code, false) : await send('create');
+    S.roomBusy = false;
+    if (!S.room && r.error) S.joinErr = r.error;
+    if (!S.room) render();
+  };
+  paint(`<h1>Комнаты</h1>
+    <section class="stack">
+      <button class="btn wide" id="create" ${disabled}>Создать комнату</button>
       <p class="or">или войдите по коду от друзей</p>
       <form id="jf" class="row"><label for="code" class="sr">Код комнаты</label>
-        <input id="code" class="field code" maxlength="8" autocomplete="off" autocapitalize="characters" placeholder="Код" value="">
-        <button class="btn" ${friendsDisabled}>Войти</button></form>
+        <input id="code" class="field code" maxlength="8" autocomplete="off" autocapitalize="characters" placeholder="Код" value="${esc(S.roomCode)}">
+        <button class="btn" ${disabled}>Войти</button></form>
       <p class="err" aria-live="polite">${esc(S.joinErr)}</p>
-    </section>
-    <section><h2>Тренировка</h2><p class="sub">Разминка перед игрой с друзьями: один на один с ботом, три уровня сложности.</p>
-      ${S.waiting || S.queueBusy ? '<button class="btn ghost wide" disabled>Тренироваться с ботом</button>' : `<a class="btn ghost wide home-link" href="${esc(trainingHref)}">Тренироваться с ботом</a>`}</section>
-    <button class="sup-off" disabled title="Скоро появится">Сообщить об ошибке · скоро</button>`, () => {
-    if ($('queueJoin')) $('queueJoin').onclick = () => changeQueue('queue_join');
-    if ($('queueCancel')) $('queueCancel').onclick = () => changeQueue('queue_cancel');
-    $('create').onclick = async () => { S.joinErr = ''; const r = await send('create'); if (r.error) { S.joinErr = r.error; render(); } };
-    $('profile').onclick = () => { S.profileOpen = true; render(); refreshProfile(); };
-    $('board').onclick = () => openBoard();
-    $('jf').onsubmit = async e => { e.preventDefault(); if (!S.ready || S.waiting || S.queueBusy) return; const c = $('code').value.trim(); if (!c) return; S.joinErr = ''; await join(c, false); };
-    $('rename') && ($('rename').onclick = () => { if (!S.waiting && !S.queueBusy) { S.name = ''; render(); } });
+      <button class="btn ghost wide" id="backHome" ${S.roomBusy ? 'disabled' : ''}>← В главное меню</button>
+    </section>`, () => {
+    $('create').onclick = () => request('');
+    $('code').oninput = e => { S.roomCode = e.target.value; };
+    $('jf').onsubmit = e => { e.preventDefault(); const c = $('code').value.trim(); if (c) request(c); };
+    $('backHome').onclick = () => openScreen('home');
   });
 }
 function nav(title) {

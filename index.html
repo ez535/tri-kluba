@@ -11224,7 +11224,7 @@ function renderMenu(){
     <p class="sub">${!on.size?'Выберите хотя бы одну лигу.':combos<ROUNDS?`Сочетаний клубов: ${combos}. Тройки будут повторяться, добавьте ещё лигу.`:`Сочетаний клубов: ${combos}.`}</p>
     <label class="check"><input type="checkbox" id="finalAll" ${STATS.finalAll?'checked':''}><span>В финальном раунде загадывать игроков из всех лиг, а не только из выбранных</span></label>
   </section>
-  <section><h2>Выберите уровень</h2><div class="levels${combos?'':' off'}">${lv}</div></section>
+  <section><h2>Выберите уровень</h2><p class="sub">Разминка перед игрой с друзьями: один на один с ботом, три уровня сложности.</p><div class="levels${combos?'':' off'}">${lv}</div></section>
   <p class="meta">Подсказок накоплено: <b>${STATS.hints}</b>. Матчей сыграно: ${STATS.played}.</p>
   <details class="rules"><summary>Как считаются очки</summary>
     <p>Игрок играл за все три клуба: 5 очков, за два: 3, за один: 1. Малоизвестный игрок за все три клуба — 6 очков. Если вы уже называли этого игрока в матче, максимум 3 очка.</p>

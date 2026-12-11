@@ -237,7 +237,6 @@ const ws = attach(server, '/ws', sock => {
           return reply(i, { ok: true });
         }
         case 'profile': return reply(i, { ok: true, profile: db.profile(c.uid) });
-        case 'leaderboard': return reply(i, { ok: true, board: db.leaderboard(m.kind === 'season' ? 'season' : 'all', c.uid) });
         case 'report': {
           const text = String(m.text || '').trim().slice(0, 2000);
           if (!text) return reply(i, { error: 'Пустое сообщение' });
