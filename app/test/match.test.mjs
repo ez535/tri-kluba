@@ -72,6 +72,14 @@ test('матч вчетвером от лобби до итогов', { timeout:
       const p = (await x.send('profile')).profile;
       assert.equal(p.games, 1);
       assert.equal(p.wins + p.draws + p.losses, 1);
+      assert.equal(p.rating.all.games, 1);
+      assert.equal(p.rating.season.points, res.results.rows.find(r => r.uid === p.uid).total);
+    }
+    for (const kind of ['season', 'all']) {
+      const board = (await a.send('leaderboard', { kind })).board;
+      assert.equal(board.kind, kind);
+      assert.equal(board.rows.length, 4, 'в рейтинге все участники, включая проигравших');
+      assert.equal(board.me.games, 1);
     }
     assert.ok((await a.send('lobby')).ok);
     await b.until(x => x.phase === 'lobby');

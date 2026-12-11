@@ -2,6 +2,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
+import { MAX_MATCH_POINTS, seasonOf, seasonEnds, botRating } from './rating.mjs';
 
 // Используется и закрытым CLI, в том числе для базы до миграции.
 export function readAnalytics(db, since) {
@@ -61,6 +62,20 @@ export function openDb(file) {
       ALTER TABLE matches ADD COLUMN started INTEGER;
       ALTER TABLE matches ADD COLUMN interrupted INTEGER;
     `);
+    // Рейтинг онлайн-матчей: period = 'all' (постоянный) или 'YYYY-MM' (сезон).
+    // При первом запуске переносим уже сыгранные матчи из сезонов комнат.
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ratings'").get()) db.exec(`
+      CREATE TABLE ratings (
+        uid TEXT NOT NULL, period TEXT NOT NULL,
+        points INTEGER NOT NULL DEFAULT 0, games INTEGER NOT NULL DEFAULT 0,
+        best INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (uid, period));
+      CREATE INDEX ratings_board ON ratings(period, points DESC, games, updated);
+      INSERT INTO ratings(uid, period, points, games, best)
+        SELECT uid, month, SUM(points), SUM(games), MAX(best) FROM room_scores GROUP BY uid, month;
+      INSERT INTO ratings(uid, period, points, games, best)
+        SELECT uid, 'all', SUM(points), SUM(games), MAX(best) FROM room_scores GROUP BY uid;
+    `);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); db.close(); throw e; }
   const q = {
@@ -79,6 +94,16 @@ export function openDb(file) {
     addScore: db.prepare(`INSERT INTO room_scores(room, uid, month, points, games, wins, best) VALUES (?, ?, ?, ?, 1, ?, ?)
       ON CONFLICT(room, uid, month) DO UPDATE SET points = points + excluded.points, games = games + 1,
         wins = wins + excluded.wins, best = MAX(best, excluded.best)`),
+    addRating: db.prepare(`INSERT INTO ratings(uid, period, points, games, best, updated) VALUES (?, ?, ?, 1, ?, ?)
+      ON CONFLICT(uid, period) DO UPDATE SET points = points + excluded.points, games = games + 1,
+        best = MAX(best, excluded.best), updated = excluded.updated`),
+    board: db.prepare(`SELECT r.uid, u.name, r.points, r.games, r.best FROM ratings r LEFT JOIN users u ON u.uid = r.uid
+      WHERE r.period = ? ORDER BY r.points DESC, r.games, r.updated, r.uid LIMIT ?`),
+    myRating: db.prepare('SELECT points, games, best, updated FROM ratings WHERE uid = ? AND period = ?'),
+    // Больше очков выше; при равенстве — меньше матчей, затем кто набрал раньше.
+    place: db.prepare(`SELECT COUNT(*) + 1 AS place FROM ratings
+      WHERE period = $period AND (-points, games, updated, uid) < (-$points, $games, $updated, $uid)`),
+    trainingRows: db.prepare('SELECT level, player_points, bot_points FROM training_results WHERE uid = ? ORDER BY finished, rowid'),
     season: db.prepare(`SELECT s.uid, u.name, s.points, s.games, s.wins, s.best FROM room_scores s
       LEFT JOIN users u ON u.uid = s.uid WHERE s.room = ? AND s.month = ? ORDER BY s.wins DESC, s.points DESC LIMIT 20`),
     addReport: db.prepare('INSERT INTO reports(uid, created, text, context) VALUES (?, ?, ?, ?)'),
@@ -105,6 +130,12 @@ export function openDb(file) {
       COUNT(CASE WHEN player_points < bot_points THEN 1 END) AS trainingLosses
       FROM training_results WHERE uid = ?`),
   };
+  function myRating(uid, period) {
+    const r = q.myRating.get(uid, period);
+    if (!r) return { points: 0, games: 0, best: 0, place: null };
+    return { points: r.points, games: r.games, best: r.best,
+      place: q.place.get({ $period: period, $points: r.points, $games: r.games, $updated: r.updated, $uid: uid }).place };
+  }
   return {
     raw: db,
     saveUser: (uid, name, tgId = null) => { const now = Date.now(); q.upsertUser.run(uid, name, tgId, now, now); },
@@ -124,7 +155,10 @@ export function openDb(file) {
         const json = JSON.stringify(result);
         const saved = id == null ? q.addMatch.run(code, now, json) : q.completeMatch.run(now, json, id, code);
         if (saved.changes) {
-          for (const r of rows) q.addScore.run(code, r.uid, month, r.points, r.win ? 1 : 0, r.points);
+          for (const r of rows) {
+            q.addScore.run(code, r.uid, month, r.points, r.win ? 1 : 0, r.points);
+            for (const period of ['all', month]) q.addRating.run(r.uid, period, r.points, r.points, now);
+          }
         }
         db.exec('COMMIT');
         return !!saved.changes;
@@ -139,7 +173,7 @@ export function openDb(file) {
     saveTraining(uid, { id, level, playerPoints, botPoints }) {
       if (typeof uid !== 'string' || !uid || typeof id !== 'string' || !id || id.length > 128 ||
           !['easy', 'medium', 'hard'].includes(level) ||
-          ![playerPoints, botPoints].every(x => Number.isSafeInteger(x) && x >= 0)) {
+          ![playerPoints, botPoints].every(x => Number.isSafeInteger(x) && x >= 0 && x <= MAX_MATCH_POINTS)) {
         throw new TypeError('Invalid training result');
       }
       return !!q.addTraining.run(uid, id, level, playerPoints, botPoints, Date.now()).changes;
@@ -147,7 +181,17 @@ export function openDb(file) {
     profile: uid => {
       const user = q.getUser.get(uid);
       const identity = user ? { uid, name: user.name, created: user.created, seen: user.seen } : { uid };
-      return { ...identity, ...q.profile.get(uid), ...q.trainingProfile.get(uid) };
+      const season = seasonOf();
+      return { ...identity, ...q.profile.get(uid), ...q.trainingProfile.get(uid),
+        rating: { all: myRating(uid, 'all'), season: { ...myRating(uid, season), period: season } },
+        bot: botRating(q.trainingRows.all(uid)) };
+    },
+    // Таблица лидеров онлайн-режима: kind = 'all' или 'season'.
+    leaderboard(kind, uid, limit = 50) {
+      const period = kind === 'season' ? seasonOf() : 'all';
+      const rows = q.board.all(period, limit).map((r, i) => ({ place: i + 1, uid: r.uid, name: r.name || 'Игрок',
+        points: r.points, games: r.games, best: r.best }));
+      return { kind, period, ends: kind === 'season' ? seasonEnds(period) : null, rows, me: uid ? myRating(uid, period) : null };
     },
     adminSummary: (since = 0) => readAnalytics(db, since),
   };

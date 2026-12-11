@@ -10,6 +10,7 @@ import { attach } from './ws.mjs';
 import { openDb } from './db.mjs';
 import { Room, DEFAULT_SETTINGS } from './room.mjs';
 import { verifyInitData, startBot } from './telegram.mjs';
+import { MAX_MATCH_POINTS } from './rating.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ENV = {
@@ -214,7 +215,7 @@ const ws = attach(server, '/ws', sock => {
         }
         case 'training_result': {
           if (!db.user(c.uid)) return reply(i, { error: 'Сначала представьтесь' });
-          if (typeof m.id !== 'string' || !m.id || m.id.length > 128 || !['easy','medium','hard'].includes(m.level) || ![m.playerPoints,m.botPoints].every(x => Number.isSafeInteger(x) && x >= 0 && x <= 1000)) return reply(i, { error: 'Некорректный результат тренировки' });
+          if (typeof m.id !== 'string' || !m.id || m.id.length > 128 || !['easy','medium','hard'].includes(m.level) || ![m.playerPoints,m.botPoints].every(x => Number.isSafeInteger(x) && x >= 0 && x <= MAX_MATCH_POINTS)) return reply(i, { error: 'Некорректный результат тренировки' });
           db.saveTraining(c.uid, m);
           return reply(i, { ok: true });
         }
@@ -236,6 +237,7 @@ const ws = attach(server, '/ws', sock => {
           return reply(i, { ok: true });
         }
         case 'profile': return reply(i, { ok: true, profile: db.profile(c.uid) });
+        case 'leaderboard': return reply(i, { ok: true, board: db.leaderboard(m.kind === 'season' ? 'season' : 'all', c.uid) });
         case 'report': {
           const text = String(m.text || '').trim().slice(0, 2000);
           if (!text) return reply(i, { error: 'Пустое сообщение' });

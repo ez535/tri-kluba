@@ -200,3 +200,24 @@ tr.fin td{border-bottom:2px solid var(--ink)}
 
 .home-link{display:block;text-align:center;text-decoration:none}
 .queue-status{margin:0}
+
+/* ---------- рейтинг и достижения ---------- */
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.score .gift{display:inline-block;margin:8px 0 0;padding:4px 12px;border-radius:999px;background:var(--gold);color:var(--on-gold);font:700 14px var(--body)}
+.tabs{margin:6px 0 10px}
+.board tr.me td{font-weight:800;background:color-mix(in srgb,var(--gold) 22%,transparent)}
+.board tr.gap td{border-top:2px dashed var(--line)}
+.board td:first-child{width:2.2em;font-family:var(--display)}
+.rank{display:flex;justify-content:space-between;align-items:center;gap:12px;background:var(--surface);border:2px solid var(--ink);border-radius:14px;padding:12px 16px;box-shadow:0 4px 0 var(--ink);margin:0 0 12px}
+.rank small{display:block;color:var(--muted);font-size:13px}
+.rank b{font:800 20px/1.2 var(--display)}
+.rank-pts{text-align:right}
+.meter{height:10px;border:2px solid var(--ink);border-radius:999px;background:var(--surface);overflow:hidden;margin:0 0 8px}
+.meter span{display:block;height:100%;background:var(--gold)}
+.ach{list-style:none;margin:0 0 12px;padding:0;display:grid;gap:6px}
+.ach li{display:flex;align-items:center;gap:10px;padding:8px 12px;border:2px solid var(--line);border-radius:12px;background:var(--surface);opacity:.7}
+.ach li.done{border-color:var(--ink);opacity:1}
+.ach i{font-style:normal;font-size:20px;color:var(--muted)}
+.ach li.done i{color:var(--gold)}
+.ach b{display:block;font-size:14px}
+.ach small{color:var(--muted);font-size:13px}

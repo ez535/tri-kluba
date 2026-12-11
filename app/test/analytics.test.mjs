@@ -72,7 +72,10 @@ test('training outcomes are separate and retries are ignored per user and result
   assert.equal(db.saveTraining('a', { ...training, id: 'second', level: 'medium', playerPoints: 15 }), true);
   assert.equal(db.saveTraining('a', { ...training, id: 'third', level: 'hard', playerPoints: 12 }), true);
   assert.throws(() => db.saveTraining('a', { ...training, id: 'bad', playerPoints: Infinity }), TypeError);
-  assert.deepEqual(db.profile('a'), { uid: 'a', games: 0, wins: 0, draws: 0, losses: 0,
+  const { rating, bot, ...counts } = db.profile('a');
+  assert.equal(bot.points, 47);
+  assert.equal(rating.all.points, 0);
+  assert.deepEqual(counts, { uid: 'a', games: 0, wins: 0, draws: 0, losses: 0,
     trainingGames: 3, trainingWins: 1, trainingDraws: 1, trainingLosses: 1 });
   assert.equal(db.profile('b').trainingGames, 1);
   assert.equal(db.profile('unknown').trainingGames, 0);
