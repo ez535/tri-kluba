@@ -70,7 +70,6 @@ test('матч вчетвером от лобби до итогов', { timeout:
     assert.equal(res.season.length, 4, 'сезон комнаты записан');
     for (const x of [a,b,c,d]) {
       const p = (await x.send('profile')).profile;
-<<<<<<< HEAD
       // Игры в комнате друзей идут в таблицу группы, но не в статистику онлайн-матчей профиля.
       assert.equal(p.games, 0);
       assert.equal(p.rating.all.games, 1);
@@ -92,14 +91,6 @@ test('матч вчетвером от лобби до итогов', { timeout:
     assert.equal(saved.title, 'Дворовая лига');
     assert.ok((await b.send('room_forget', { code: made.code })).ok);
     assert.equal((await b.send('my_rooms')).rooms.length, 0);
-=======
-      assert.equal(p.games, 1);
-      assert.equal(p.wins + p.draws + p.losses, 1);
-      assert.equal(p.rating.all.games, 1);
-      assert.equal(p.rating.season.points, res.results.rows.find(r => r.uid === p.uid).total);
-    }
-    assert.equal((await a.send('leaderboard', { kind: 'all' })).board, undefined);
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
     assert.ok((await a.send('lobby')).ok);
     await b.until(x => x.phase === 'lobby');
     for (const x of [a, b, c, d]) x.ws.close();

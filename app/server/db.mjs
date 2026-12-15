@@ -32,7 +32,6 @@ export function openDb(file) {
     CREATE TABLE IF NOT EXISTS users (
       uid TEXT PRIMARY KEY, name TEXT NOT NULL, tg_id INTEGER, created INTEGER NOT NULL, seen INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS rooms (
-<<<<<<< HEAD
       code TEXT PRIMARY KEY, host_uid TEXT, chat_id INTEGER, settings TEXT, created INTEGER NOT NULL, title TEXT,
       kind TEXT NOT NULL DEFAULT 'queue');
     CREATE UNIQUE INDEX IF NOT EXISTS rooms_chat ON rooms(chat_id) WHERE chat_id IS NOT NULL;
@@ -40,10 +39,6 @@ export function openDb(file) {
     CREATE TABLE IF NOT EXISTS room_members (
       room TEXT NOT NULL, uid TEXT NOT NULL, joined INTEGER NOT NULL, last_seen INTEGER NOT NULL,
       PRIMARY KEY (room, uid));
-=======
-      code TEXT PRIMARY KEY, host_uid TEXT, chat_id INTEGER, settings TEXT, created INTEGER NOT NULL);
-    CREATE UNIQUE INDEX IF NOT EXISTS rooms_chat ON rooms(chat_id) WHERE chat_id IS NOT NULL;
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
     CREATE TABLE IF NOT EXISTS matches (
       id INTEGER PRIMARY KEY AUTOINCREMENT, room TEXT NOT NULL, finished INTEGER NOT NULL, result TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS room_scores (
@@ -72,7 +67,6 @@ export function openDb(file) {
       ALTER TABLE matches ADD COLUMN started INTEGER;
       ALTER TABLE matches ADD COLUMN interrupted INTEGER;
     `);
-<<<<<<< HEAD
     // Название сохранённой комнаты-группы (у старых баз его нет).
     const roomCols = db.prepare('PRAGMA table_info(rooms)').all();
     if (!roomCols.some(c => c.name === 'title'))
@@ -81,8 +75,6 @@ export function openDb(file) {
     // чтобы уже накопленная статистика профиля не пропала.
     if (!roomCols.some(c => c.name === 'kind'))
       db.exec("ALTER TABLE rooms ADD COLUMN kind TEXT NOT NULL DEFAULT 'queue'");
-=======
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
     // Рейтинг онлайн-матчей: period = 'all' (постоянный) или 'YYYY-MM' (сезон).
     // При первом запуске переносим уже сыгранные матчи из сезонов комнат.
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ratings'").get()) db.exec(`
@@ -105,11 +97,7 @@ export function openDb(file) {
     getUser: db.prepare('SELECT * FROM users WHERE uid = ?'),
     getRoom: db.prepare('SELECT * FROM rooms WHERE code = ?'),
     roomByChat: db.prepare('SELECT * FROM rooms WHERE chat_id = ?'),
-<<<<<<< HEAD
     addRoom: db.prepare('INSERT INTO rooms(code, host_uid, chat_id, settings, created, kind) VALUES (?, ?, ?, ?, ?, ?)'),
-=======
-    addRoom: db.prepare('INSERT INTO rooms(code, host_uid, chat_id, settings, created) VALUES (?, ?, ?, ?, ?)'),
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
     saveSettings: db.prepare('UPDATE rooms SET settings = ?, host_uid = ? WHERE code = ?'),
     addMatch: db.prepare('INSERT INTO matches(room, finished, result) VALUES (?, ?, ?)'),
     startMatch: db.prepare("INSERT INTO matches(room, started, finished, result, status) VALUES (?, ?, 0, '{}', 'started')"),
@@ -131,7 +119,6 @@ export function openDb(file) {
     trainingRows: db.prepare('SELECT level, player_points, bot_points FROM training_results WHERE uid = ? ORDER BY finished, rowid'),
     season: db.prepare(`SELECT s.uid, u.name, s.points, s.games, s.wins, s.best FROM room_scores s
       LEFT JOIN users u ON u.uid = s.uid WHERE s.room = ? AND s.month = ? ORDER BY s.wins DESC, s.points DESC LIMIT 20`),
-<<<<<<< HEAD
     roomAll: db.prepare(`SELECT s.uid, u.name, SUM(s.points) AS points, SUM(s.games) AS games,
       SUM(s.wins) AS wins, MAX(s.best) AS best FROM room_scores s
       LEFT JOIN users u ON u.uid = s.uid WHERE s.room = ?
@@ -146,8 +133,6 @@ export function openDb(file) {
         COALESCE((SELECT SUM(s.points) FROM room_scores s WHERE s.room = r.code AND s.uid = $uid), 0) AS points
       FROM room_members me JOIN rooms r ON r.code = me.room
       WHERE me.uid = $uid ORDER BY me.last_seen DESC, me.rowid DESC LIMIT 30`),
-=======
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
     addReport: db.prepare('INSERT INTO reports(uid, created, text, context) VALUES (?, ?, ?, ?)'),
     addSession: db.prepare('INSERT INTO app_sessions(uid, started, last_seen) VALUES (?, ?, ?)'),
     touchSession: db.prepare(`UPDATE app_sessions SET last_seen = MAX(last_seen, $now),
@@ -164,13 +149,9 @@ export function openDb(file) {
         SELECT json_extract(r.value, '$.rank') AS rank,
           (SELECT COUNT(*) FROM json_each(m.result, '$.rows') z WHERE json_extract(z.value, '$.rank') = 1) AS leaders
         FROM matches m JOIN json_each(m.result, '$.rows') r
-<<<<<<< HEAD
         LEFT JOIN rooms ro ON ro.code = m.room
         WHERE m.status = 'completed' AND m.finished > 0 AND COALESCE(ro.kind, 'queue') = 'queue'
           AND json_extract(r.value, '$.uid') = ?
-=======
-        WHERE m.status = 'completed' AND m.finished > 0 AND json_extract(r.value, '$.uid') = ?
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
       )`),
     trainingProfile: db.prepare(`SELECT COUNT(*) AS trainingGames,
       COUNT(CASE WHEN player_points > bot_points THEN 1 END) AS trainingWins,
@@ -180,13 +161,8 @@ export function openDb(file) {
   };
   function myRating(uid, period) {
     const r = q.myRating.get(uid, period);
-<<<<<<< HEAD
     if (!r) return { uid, points: 0, games: 0, best: 0, place: null };
     return { uid, points: r.points, games: r.games, best: r.best,
-=======
-    if (!r) return { points: 0, games: 0, best: 0, place: null };
-    return { points: r.points, games: r.games, best: r.best,
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
       place: q.place.get({ $period: period, $points: r.points, $games: r.games, $updated: r.updated, $uid: uid }).place };
   }
   return {
@@ -195,7 +171,6 @@ export function openDb(file) {
     user: uid => q.getUser.get(uid),
     room: code => q.getRoom.get(code),
     roomByChat: chatId => q.roomByChat.get(chatId),
-<<<<<<< HEAD
     addRoom: (code, host, chatId, settings, kind = 'friends') =>
       q.addRoom.run(code, host, chatId, JSON.stringify(settings), Date.now(), kind === 'queue' ? 'queue' : 'friends'),
     saveRoom: (code, settings, host) => q.saveSettings.run(JSON.stringify(settings), host, code),
@@ -211,10 +186,6 @@ export function openDb(file) {
     setRoomTitle: (code, title) => q.saveRoomTitle.run(title, code).changes,
     // Таблица группы: текущий месяц и всё время.
     roomBoard: code => ({ season: q.season.all(code, seasonOf()), all: q.roomAll.all(code) }),
-=======
-    addRoom: (code, host, chatId, settings) => q.addRoom.run(code, host, chatId, JSON.stringify(settings), Date.now()),
-    saveRoom: (code, settings, host) => q.saveSettings.run(JSON.stringify(settings), host, code),
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
     startMatch: code => q.startMatch.run(code, Date.now()).lastInsertRowid,
     abortMatch: id => id == null ? 0 : q.abortMatch.run(Date.now(), id).changes,
     abortOpenMatches: () => q.abortOpenMatches.run(Date.now()).changes,

@@ -11,19 +11,12 @@ const ANSWER_TIMES = [15, 30, 45, 60];
 export const DEFAULT_SETTINGS = { level: 'medium', answerTime: 30, finalTime: 45 };
 
 export class Room {
-<<<<<<< HEAD
   constructor(code, { engine, hostUid, chatId = null, settings = {}, title = '', onChange, onStarted, onAborted, onFinished, onTitle }) {
-=======
-  constructor(code, { engine, hostUid, chatId = null, settings = {}, onChange, onStarted, onAborted, onFinished }) {
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
     this.code = code;
     this.E = engine;
     this.hostUid = hostUid;
     this.chatId = chatId;
-<<<<<<< HEAD
     this.title = title || '';
-=======
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
     this.settings = { ...DEFAULT_SETTINGS, ...settings };
     this.members = new Map();        // uid -> {uid, name, online, spectator}
     this.phase = 'lobby';
@@ -35,10 +28,7 @@ export class Room {
     this.onStarted = onStarted || (() => {});
     this.onAborted = onAborted || (() => {});
     this.onFinished = onFinished || (() => {});
-<<<<<<< HEAD
     this.onTitle = onTitle || (() => {});
-=======
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
     this.emptySince = Date.now();
   }
 
@@ -90,7 +80,6 @@ export class Room {
     return { ok: true };
   }
 
-<<<<<<< HEAD
   // Название группы: так сохранённую комнату узнают друзья в списке «Мои комнаты».
   setTitle(uid, title) {
     if (uid !== this.hostUid) return { error: 'Название меняет создатель комнаты' };
@@ -101,8 +90,6 @@ export class Room {
     return { ok: true };
   }
 
-=======
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
   // ---------- матч ----------
   start(uid) {
     if (uid !== this.hostUid) return { error: 'Начать матч может только создатель комнаты' };
@@ -355,20 +342,12 @@ export class Room {
   }
 
   // ---------- что видит конкретный игрок ----------
-<<<<<<< HEAD
   view(uid, board = null) {
     const E = this.E, M = this.match, now = Date.now();
     const season = board?.season || [];
     const v = {
       code: this.code, title: this.title, phase: this.phase, me: uid, hostUid: this.hostUid, settings: this.settings,
       serverNow: now, season, seasonAll: board?.all || [], chat: !!this.chatId,
-=======
-  view(uid, season = []) {
-    const E = this.E, M = this.match, now = Date.now();
-    const v = {
-      code: this.code, phase: this.phase, me: uid, hostUid: this.hostUid, settings: this.settings,
-      serverNow: now, season, chat: !!this.chatId,
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
       players: [...this.members.values()].map(m => ({ uid: m.uid, name: m.name, online: m.online, spectator: m.spectator })),
     };
     if (this.phase === 'round') {

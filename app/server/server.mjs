@@ -29,11 +29,7 @@ log(`База игроков: ${engine.PL.length}, финальный пул: ${
 
 // ---------- комнаты ----------
 const rooms = new Map();               // code -> Room
-<<<<<<< HEAD
 const boards = new Map();              // code -> таблицы группы (месяц и всё время)
-=======
-const seasons = new Map();             // code -> таблица сезона
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
 const waiting = new Map();
 const sockets = new Map();             // uid -> Set<conn>
 const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -43,7 +39,6 @@ const newCode = () => {
     if (!rooms.has(c) && !db.room(c)) return c;
   }
 };
-<<<<<<< HEAD
 const board = code => { if (!boards.has(code)) boards.set(code, db.roomBoard(code)); return boards.get(code); };
 
 function makeRoom(code, hostUid, chatId, settings, title) {
@@ -51,25 +46,13 @@ function makeRoom(code, hostUid, chatId, settings, title) {
     engine, hostUid, chatId, settings, title,
     onChange: broadcast,
     onTitle: (r, t) => db.setRoomTitle(r.code, t),
-=======
-const season = code => { if (!seasons.has(code)) seasons.set(code, db.season(code)); return seasons.get(code); };
-
-function makeRoom(code, hostUid, chatId, settings) {
-  const room = new Room(code, {
-    engine, hostUid, chatId, settings,
-    onChange: broadcast,
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
     onStarted: r => db.startMatch(r.code),
     onAborted: r => db.abortMatch(r.matchId),
     onFinished: (r, result) => {
       const winners = result.rows.filter(x => x.rank === 1).length;
       db.saveMatch(r.code, result, result.rows.map(x => ({ uid: x.uid, points: x.total, win: x.rank === 1 && winners === 1 })), r.matchId);
-<<<<<<< HEAD
       for (const x of result.rows) db.saveRoomMember(r.code, x.uid);
       boards.delete(r.code);
-=======
-      seasons.delete(r.code);
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
       db.saveRoom(r.code, r.settings, r.hostUid);
       if (r.chatId && bot) bot.send(r.chatId, resultsText(result)).catch(e => log('Telegram:', e.message));
     },
@@ -81,7 +64,6 @@ function getRoom(code) {
   if (rooms.has(code)) return rooms.get(code);
   const saved = db.room(code);
   if (!saved) return null;
-<<<<<<< HEAD
   return makeRoom(code, saved.host_uid, saved.chat_id, JSON.parse(saved.settings || '{}'), saved.title);
 }
 function broadcast(room) {
@@ -89,15 +71,6 @@ function broadcast(room) {
   for (const m of room.members.values()) {
     if (!m.online) continue;
     const msg = JSON.stringify({ t: 'room', room: room.view(m.uid, b) });
-=======
-  return makeRoom(code, saved.host_uid, saved.chat_id, JSON.parse(saved.settings || '{}'));
-}
-function broadcast(room) {
-  const s = season(room.code);
-  for (const m of room.members.values()) {
-    if (!m.online) continue;
-    const msg = JSON.stringify({ t: 'room', room: room.view(m.uid, s) });
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
     for (const c of sockets.get(m.uid) || []) if (c.code === room.code) c.sock.send(msg);
   }
 }
@@ -114,11 +87,7 @@ setInterval(() => {
   for (const [code, r] of rooms) {
     if (r.onlineCount()) continue;
     const idle = now - r.emptySince;
-<<<<<<< HEAD
     if (idle > (r.phase === 'round' || r.phase === 'final' ? 10 : 30) * 60000) { r.abort(); clearTimeout(r.timer); rooms.delete(code); boards.delete(code); }
-=======
-    if (idle > (r.phase === 'round' || r.phase === 'final' ? 10 : 30) * 60000) { r.abort(); clearTimeout(r.timer); rooms.delete(code); seasons.delete(code); }
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
   }
 }, 60000).unref();
 
@@ -190,11 +159,8 @@ const ws = attach(server, '/ws', sock => {
     c.code = code;
     const res = r.join(c.uid, c.name);
     if (res.error) { c.code = null; return reply(i, res); }
-<<<<<<< HEAD
     // Комната попадает в «Мои комнаты» игрока; поиск случайного соперника сюда не пишем.
     db.saveRoomMember(code, c.uid);
-=======
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
     reply(i, { ok: true, code });
   }
 
@@ -243,11 +209,7 @@ const ws = attach(server, '/ws', sock => {
           if (!opponent) { waiting.set(c.uid, c); queueState(c, true); return reply(i, { ok: true }); }
           waiting.delete(opponent.uid); waiting.delete(c.uid);
           const code = newCode();
-<<<<<<< HEAD
           db.addRoom(code, opponent.uid, null, DEFAULT_SETTINGS, 'queue');
-=======
-          db.addRoom(code, opponent.uid, null, DEFAULT_SETTINGS);
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
           const r = makeRoom(code, opponent.uid, null, DEFAULT_SETTINGS);
           opponent.code = c.code = code;
           queueState(opponent, false); queueState(c, false);
@@ -279,7 +241,6 @@ const ws = attach(server, '/ws', sock => {
           return reply(i, { ok: true });
         }
         case 'profile': return reply(i, { ok: true, profile: db.profile(c.uid) });
-<<<<<<< HEAD
         case 'leaderboard': {
           const kind = m.kind === 'season' ? 'season' : 'all';
           return reply(i, { ok: true, board: db.leaderboard(kind, c.uid) });
@@ -289,8 +250,6 @@ const ws = attach(server, '/ws', sock => {
           const code = String(m.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
           return reply(i, { ok: true, removed: code ? db.forgetRoom(code, c.uid) : 0 });
         }
-=======
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
         case 'report': {
           const text = String(m.text || '').trim().slice(0, 2000);
           if (!text) return reply(i, { error: 'Пустое сообщение' });
@@ -302,10 +261,7 @@ const ws = attach(server, '/ws', sock => {
       if (!r) return reply(i, { error: 'Вы не в комнате' });
       const act = {
         settings: () => r.setSettings(c.uid, m.settings || {}),
-<<<<<<< HEAD
         title: () => r.setTitle(c.uid, m.title),
-=======
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
         start: () => r.start(c.uid),
         answer: () => r.answer(c.uid, m.text),
         pick: () => r.pick(c.uid, +m.pid),

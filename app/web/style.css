@@ -163,15 +163,12 @@ tr.fin td{border-bottom:2px solid var(--ink)}
 .or{text-align:center;color:var(--muted);font-size:13px;margin:4px 0}
 .err{color:var(--accent);font-weight:700;min-height:1.4em;margin:8px 2px 0}
 .banner{position:sticky;top:0;z-index:5;background:var(--gold);color:var(--on-gold);font-weight:800;text-align:center;padding:8px 12px;border-bottom:2px solid var(--ink)}
-<<<<<<< HEAD
 .homenav{position:sticky;top:0;z-index:7;display:flex;margin:-12px 0 6px;padding:6px 0 8px;
   background:linear-gradient(var(--bg) 72%,transparent)}
 .homebtn{border:1.5px solid var(--line);background:var(--surface);border-radius:999px;padding:6px 12px;
   font:700 13px/1 var(--body);color:var(--muted)}
 .homebtn.armed{border-color:var(--accent);color:var(--accent);font-weight:800}
 .roomcap{font:600 14px var(--display);color:var(--muted);margin:-2px 0 10px}
-=======
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
 .roomcode{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--surface);border:2px solid var(--ink);border-radius:14px;padding:14px 16px;box-shadow:0 4px 0 var(--ink);margin:12px 0 18px}
 .roomcode small{display:block;color:var(--muted);font-size:13px}
 .roomcode b{font:800 30px/1.1 var(--display);letter-spacing:.12em}
@@ -208,7 +205,6 @@ tr.fin td{border-bottom:2px solid var(--ink)}
 #invmsg:empty{display:none}
 
 .home-link{display:block;text-align:center;text-decoration:none}
-<<<<<<< HEAD
 /* сохранённые комнаты-группы */
 .rooms{list-style:none;margin:0 0 12px;padding:0;display:grid;gap:8px}
 .room-item{display:flex;gap:8px;align-items:stretch}
@@ -221,8 +217,6 @@ tr.fin td{border-bottom:2px solid var(--ink)}
 .board td.t{text-align:right;font:800 17px var(--display);width:3.2em}
 .board th.t{text-align:right}
 .season tr.me td{background:color-mix(in srgb,var(--gold) 22%,transparent);font-weight:800}
-=======
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
 .queue-status{margin:0}
 
 /* ---------- рейтинг и достижения ---------- */
