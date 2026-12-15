@@ -89,6 +89,11 @@ button{font:inherit;color:inherit;cursor:pointer;touch-action:manipulation;-webk
 .ac button{border:1.5px solid var(--line);background:var(--surface);border-radius:999px;padding:6px 12px;font-size:14px}
 .msg{min-height:1.5em;margin:12px 2px 0;font-weight:600}
 .msg.soft{font-weight:400;color:var(--muted);margin-top:6px}
+.reveal{margin:14px 0 0;padding:12px 14px;border:2px solid var(--line);border-radius:14px;background:var(--surface)}
+.reveal h3{font:600 14px var(--display);margin:0 0 6px}
+.reveal p{margin:0;font-size:14px;line-height:1.6}
+.reveal small{display:block;color:var(--muted);font-size:12px;margin-top:6px}
+.reveal .star{color:var(--gold)}
 .boosts{display:flex;flex-wrap:wrap;gap:6px;margin-top:22px;align-items:center}
 .boosts span{width:100%;font-size:13px;color:var(--muted)}
 .chip{border:1.5px solid var(--ink);background:transparent;border-radius:999px;padding:6px 12px;font-size:14px;font-weight:600}
@@ -10802,6 +10807,8 @@ const rnd=a=>a[Math.floor(Math.random()*a.length)];
 const shuffle=a=>{a=a.slice();for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;};
 const fitCount=(p,t)=>t.filter(c=>p.clubs.includes(c)).length;
 const fitsAll=t=>PL.filter(p=>fitCount(p,t)===3);
+// Полные ответы тройки — все игроки, подходящие под все три клуба (те же, что считает fitN).
+const fullAnswers=t=>fitsAll(t).filter(p=>p.sl>=30).sort((a,b)=>b.sl-a.sl);
 function points(p,t,used){const k=fitCount(p,t);let s=k===3?5:k===2?3:k===1?1:0;if(used.has(p.id))s=Math.min(s,3);else if(k===3&&RARE.has(p.id))s=6;return s;}
 function age(b){const d=new Date(b),n=new Date();let a=n.getFullYear()-d.getFullYear();if(n.getMonth()<d.getMonth()||(n.getMonth()===d.getMonth()&&n.getDate()<d.getDate()))a--;return a;}
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -10969,7 +10976,7 @@ function pickTier(tiers){let r=Math.random(),acc=0;for(let i=0;i<tiers.length;i+
 function startRound(){
   const R=G.rounds[G.round],now=performance.now();
   Object.assign(R,{start:now,deadline:G.L.time?now+G.L.time*1000:Infinity,botAt:now+(4+Math.random()*8)*1000,
-    botDone:false,userDone:false,user:null,userPts:0,msg:'',boostMsg:'',boosts:{},tier:pickTier(G.L.tiers),ended:false,dealt:false});
+    botDone:false,userDone:false,user:null,userPts:0,msg:'',boostMsg:'',boosts:{},tier:pickTier(G.L.tiers),ended:false,dealt:false,reveal:false});
   G.screen='round';render();focusInput();runTimer();
 }
 function runTimer(){clearInterval(timer);timer=setInterval(tick,100);}
@@ -10979,7 +10986,7 @@ function tick(){
     const R=G.rounds[G.round];if(R.ended)return;
     if(!R.botDone&&now>=R.botAt){R.botDone=true;updStatus();}
     const left=Math.max(0,R.deadline-now);if(G.L.time)updTimer(left,G.L.time*1000+(R.boosts.time?5000:0));
-    if(left<=0){R.botDone=true;if(!R.userDone){R.userDone=true;R.msg='Время вышло. 0 очков.';}endRound();}
+    if(left<=0){R.botDone=true;if(!R.userDone){R.userDone=true;R.msg='Время вышло. 0 очков.';R.reveal=true;}endRound();}
     else if(R.userDone&&R.botDone)endRound();
   }else if(G.screen==='final'){
     const F=G.final;if(F.over)return;
@@ -10993,6 +11000,8 @@ function tick(){
 }
 function endRound(){
   const R=G.rounds[G.round];if(R.ended)return;R.ended=true;
+  // Не смог назвать полный ответ (или не назвал никого) — покажем, что подходило.
+  if(!R.user||fitCount(R.user,R.triple)<3)R.reveal=true;
   // ответ бота подбирается в конце раунда под итоговую тройку
   let tier=R.tier,bp=null;
   while(tier<3&&!bp){
@@ -11028,6 +11037,8 @@ function commitAnswer(ids){
   let best=null,bp=-1;ids.forEach(id=>{const p=PL[id],s=points(p,R.triple,G.used);if(s>bp){bp=s;best=p;}});
   R.user=best;R.userPts=bp;R.userDone=true;R.repeat=G.used.has(best.id);G.used.add(best.id);
   const k=fitCount(best,R.triple);
+  // Игрок из одного-двух клубов — покажем все полные ответы, которые можно было назвать.
+  if(k<3)R.reveal=true;
   R.msg=`${best.ru}: ${k} ${plural(k,'клуб','клуба','клубов')} из 3${R.repeat&&k===3?', повтор':''}${bp===6?', редкий ответ':''}. +${ptsWord(bp)}.`;
   render();
 }
@@ -11148,7 +11159,7 @@ function offerFix(raw,cb){
     if(b.classList.contains('no')){m.textContent='Исправьте ответ и отправьте ещё раз.';const i=document.getElementById('ans');if(i)i.focus();return;}
     cb(+b.dataset.id);});
 }
-function skipRound(){const R=G.rounds[G.round];if(R.userDone||R.ended)return;R.userDone=true;R.userPts=0;R.msg='Раунд пропущен. 0 очков.';render();}
+function skipRound(){const R=G.rounds[G.round];if(R.userDone||R.ended)return;R.userDone=true;R.userPts=0;R.msg='Раунд пропущен. 0 очков.';R.reveal=true;render();}
 function passStage(){const F=G.final;if(F.userDone||F.userMoved||F.over)return;F.userMoved=true;F.msg='Пропуск. Ждём следующую подсказку.';render();}
 function navHTML(){return `<nav class="nav"><button class="exit" id="exit">← Выйти</button><span>${G.L.name}</span><button class="sup-link" data-support disabled title="Скоро появится">Сообщить об ошибке</button></nav>`;}
 function fitN(t){const n=fitsAll(t).filter(p=>p.sl>=30).length;return n>=20?'20+ игроков':n+' '+plural(n,'игрок','игрока','игроков');}
@@ -11254,8 +11265,14 @@ function ratingHTML(b){
     <h3>Достижения · ${done} из ${b.achievements.length}</h3>
     <ul class="ach">${b.achievements.map(a=>`<li class="${a.done?'done':''}"><i aria-hidden="true">${a.done?'★':'☆'}</i><div><b>${esc(a.title)}</b><small>${esc(a.desc)}${a.done||a.goal===1?'':` · ${a.progress} из ${a.goal}`}</small></div></li>`).join('')}</ul>`;
 }
-function renderMenu(){
-  G=G||{};G.screen='menu';clearInterval(timer);
+function revealHTML(t){
+  const list=fullAnswers(t);
+  if(!list.length)return '';
+  return `<div class="reveal"><h3>Можно было назвать</h3>
+    <p>${list.map(p=>`${esc(p.ru)}${RARE.has(p.id)?' <span class="star">★</span>':''}`).join(', ')}</p>
+    <small>★ — малоизвестный игрок: за такого на все три клуба дают 6 очков.</small></div>`;
+}
+function renderMenu(){  G=G||{};G.screen='menu';clearInterval(timer);
   const on=new Set(STATS.leagues),combos=on.size?allTriples(allowedClubs()).length:0;
   const lv=Object.entries(LEVELS).map(([k,L])=>`
     <button class="level" data-level="${k}">
@@ -11305,6 +11322,7 @@ function renderRound(){
   ${statusHTML(R.botDone?'Соперник ответил':'Соперник думает',R.botDone)}
   ${R.ended?`<button class="btn wide" id="next">${G.round+1<ROUNDS?'Следующий раунд':'К финальному раунду'}</button>`:inputHTML(done,'Фамилия игрока','Ответить')+(done?'':`<button class="link" id="skip">Пропустить раунд</button>`)}
   <p class="msg" id="msg" aria-live="polite">${esc(R.msg)}</p>
+  ${R.reveal?revealHTML(R.triple):''}
   ${R.ended?'':`<div class="boosts"><span>Подсказки тренировки, по разу за раунд:</span>${boosts}</div><p class="msg soft">${esc(R.boostMsg)}</p>`}`;
   R.dealt=true;
   bindAnswer(submitAnswer);
@@ -11339,7 +11357,7 @@ function renderFinal(){
 }
 function renderResults(){
   const F=G.final,head=G.res>0?'Победа':G.res<0?'Поражение':'Ничья';
-  const rows=G.rounds.map((r,i)=>{const ex=fitsAll(r.triple).slice(0,3).map(p=>p.ru).join(', ');
+  const rows=G.rounds.map((r,i)=>{const ex=fullAnswers(r.triple).map(p=>p.ru+(RARE.has(p.id)?' ★':'')).join(', ');
     return `<tr><td class="rn">${i+1}</td><td><div class="tclubs">${r.triple.map(c=>`<span class="dot" style="--c1:${CLUBS[c][1]};--c2:${CLUBS[c][2]}"></span>${esc(CLUBS[c][0])}`).join('<br>')}</div>
       <div class="ex">Подходили: ${esc(ex)}</div></td>
       <td>${r.user?esc(r.user.ru):'—'}<b class="p p${r.userPts}">${r.userPts}</b></td>
