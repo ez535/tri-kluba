@@ -32,8 +32,11 @@ const S = {
   room: null, profile: null, offset: 0, n: 0, pending: new Map(), tries: 0,
   msg: '', msgKind: '', options: null, draft: '', draftKey: '', joinErr: '', busy: false,
   waiting: false, queueBusy: false, roomBusy: false, roomCode: '', screen: 'home',
+<<<<<<< HEAD
   board: null, boardKind: 'all', boardBusy: false, boardErr: '', rooms: null, roomsBusy: false, roomsErr: '',
   titleDraft: { code: '', text: '' }, homeArmed: false,
+=======
+>>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
   wantRoom: new URLSearchParams(location.search).get('room') || store.get('room'),
 };
 const now = () => Date.now() + S.offset;
@@ -166,8 +169,11 @@ let shown = [];   // [[ключ, html]]
 function paint(regs, after) {
   if (typeof regs === 'string') regs = [['main', regs]];
   regs = regs.filter(([, h]) => h);
+<<<<<<< HEAD
   // Выход в главное меню виден на любом экране, кроме самого меню, и остаётся при прокрутке.
   if (S.room || S.screen !== 'home') regs = [['menu', menuHTML()], ...regs];
+=======
+>>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
   const sameLayout = regs.length === shown.length && regs.every(([k], i) => shown[i][0] === k);
   if (!sameLayout) {
     app.innerHTML = regs.map(([k, h]) => `<div data-r="${k}">${h}</div>`).join('');
@@ -177,6 +183,7 @@ function paint(regs, after) {
   }
   shown = regs;
   after?.();
+<<<<<<< HEAD
   $('homeBtn') && ($('homeBtn').onclick = goHome);
   tick();
 }
@@ -207,6 +214,16 @@ function render() {
   if (!S.name && S.screen !== 'rating') return renderName();
   const r = S.room;
   if (!r) return ({ home: renderHome, queue: renderQueue, rooms: renderRooms, profile: renderProfile, rating: renderRating })[S.screen]();
+=======
+  tick();
+}
+const repaint = () => { shown = []; render(); };
+function render() {
+  if (!S.hello) return paint('<p class="wait">Подключаемся к игре…</p>');
+  if (!S.name) return renderName();
+  const r = S.room;
+  if (!r) return ({ home: renderHome, queue: renderQueue, rooms: renderRooms, profile: renderProfile })[S.screen]();
+>>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
   const me = r.players.find(p => p.uid === r.me);
   if (me?.spectator && (r.phase === 'round' || r.phase === 'final')) return renderSpectator();
   ({ lobby: renderLobby, round: renderRound, final: renderFinal, results: renderResults })[r.phase]();
@@ -220,9 +237,13 @@ function hero() {
 function renderName() {
   paint(`${hero()}<section><h2>Как вас зовут?</h2><p class="sub">Это имя увидят друзья в комнате.</p>
     <form id="f" class="row"><label for="nm" class="sr">Имя</label><input id="nm" class="field" maxlength="20" autocomplete="nickname" placeholder="Имя" value="${esc(S.name)}">
+<<<<<<< HEAD
     <button class="btn">Дальше</button></form>
     <button class="link" id="ratingLink">Посмотреть рейтинг</button><p class="err" id="err" aria-live="polite"></p></section>`, () => {
     $('ratingLink').onclick = () => openScreen('rating');
+=======
+    <button class="btn">Дальше</button></form><p class="err" id="err" aria-live="polite"></p></section>`, () => {
+>>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
     $('f').onsubmit = async e => {
       e.preventDefault();
       const r = await send('name', { name: $('nm').value });
@@ -242,6 +263,7 @@ const monthName = period => {
   const [y, m] = String(period || '').split('-').map(Number);
   return y && m ? new Date(Date.UTC(y, m - 1, 15)).toLocaleString('ru-RU', { month: 'long', timeZone: 'UTC' }) : '';
 };
+<<<<<<< HEAD
 function renderProfile() {
   const p = S.profile || {};
   const stats = (title, values, note) => `<section><h2>${title}</h2><div class="tablewrap"><table class="season" aria-label="${title}"><tbody>
@@ -286,11 +308,45 @@ function renderRating() {
     app.querySelectorAll('.tabs button').forEach(x => {
       x.onclick = () => { if (x.dataset.kind !== S.boardKind) { S.board = null; loadBoard(x.dataset.kind); } };
     });
+=======
+const average = ({ points, games }) => games ? (points / games).toLocaleString('ru-RU', { maximumFractionDigits: 1 }) : '—';
+function ratingSection(p) {
+  const all = p.rating?.all || {}, season = p.rating?.season || {};
+  const row = (title, r) => `<tr><th scope="row">${title}</th><td><b>${Number(r.points) || 0}</b> <small class="sub">очков · ${Number(r.games) || 0} ${plural(Number(r.games) || 0, 'матч', 'матча', 'матчей')} · в среднем: ${average(r)} · лучший результат: ${Number(r.best) || 0}</small></td></tr>`;
+  return `<section><h3>Рейтинг онлайн-матчей</h3><div class="tablewrap"><table class="season" aria-label="Рейтинг онлайн-матчей"><tbody>
+    ${row(season.period ? `Сезон · ${esc(monthName(season.period))}` : 'Текущий сезон', season)}${row('За всё время', all)}
+    </tbody></table></div><p class="sub">В рейтинг идут все очки, набранные в завершённых онлайн-матчах. Победа или поражение не отменяют очки за ответы.</p></section>`;
+}
+function botSection(p) {
+  const b = p.bot;
+  if (!b) return '';
+  const pct = b.next ? Math.min(100, Math.round(b.points / b.next.points * 100)) : 100;
+  return `<section><h3>Рейтинг тренировок с ботом</h3>
+    <div class="rank"><div><small>Звание</small><b>${esc(b.rank)}</b></div><div class="rank-pts"><b>${b.points}</b><small>${plural(b.points, 'очко', 'очка', 'очков')}</small></div></div>
+    <div class="meter" role="progressbar" aria-label="Прогресс до следующего звания" aria-valuemin="0" aria-valuemax="${b.next ? b.next.points : b.points}" aria-valuenow="${b.points}"><span style="width:${pct}%"></span></div>
+    <p class="sub">Матчей: ${b.games} · В среднем: ${average(b)} · Лучший результат: ${b.best}. ${b.next ? `До звания «${esc(b.next.title)}» — ${ptsWord(b.next.points - b.points)}.` : 'Высшее звание получено.'} Очки за каждый матч с ботом идут в рейтинг при любом исходе.</p>
+    <h3>Достижения · ${b.achievements.filter(a => a.done).length} из ${b.achievements.length}</h3>
+    <ul class="ach">${b.achievements.map(a => `<li class="${a.done ? 'done' : ''}"><i aria-hidden="true">${a.done ? '★' : '☆'}</i><div><b>${esc(a.title)}</b><small>${esc(a.desc)}${a.done || a.goal === 1 ? '' : ` · ${a.progress} из ${a.goal}`}</small></div>${a.done ? '<span class="sr">получено</span>' : ''}</li>`).join('')}</ul></section>`;
+}
+function renderProfile() {
+  const p = S.profile || {};
+  const stats = (title, values) => `<section><h3>${title}</h3><div class="tablewrap"><table class="season" aria-label="${title}"><tbody>
+    ${['Сыграно игр', 'Побед', 'Ничьих', 'Поражений'].map((label, i) => `<tr><th scope="row">${label}</th><td>${Number(values[i]) || 0}</td></tr>`).join('')}
+    </tbody></table></div></section>`;
+  paint(`<h1>Мой профиль</h1><h2>${esc(S.name)}</h2>
+    ${ratingSection(p)}
+    ${stats('Сетевые матчи', [p.games, p.wins, p.draws, p.losses])}
+    ${botSection(p)}
+    ${stats('Тренировки с ботом', [p.trainingGames, p.trainingWins, p.trainingDraws, p.trainingLosses])}
+    <button class="btn ghost wide" id="backHome">← В главное меню</button>`, () => {
+    $('backHome').onclick = () => openScreen('home');
+>>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
   });
 }
 function openScreen(screen) {
   S.screen = screen; S.joinErr = ''; S.roomCode = '';
   window.scrollTo(0, 0);
+<<<<<<< HEAD
   if (screen === 'rating') { loadBoard(S.boardKind); return; }
   if (screen === 'rooms') { loadRooms(); return; }
   render();
@@ -314,6 +370,10 @@ async function loadRooms() {
   if (r.rooms) S.rooms = r.rooms; else S.roomsErr = r.error || 'Не удалось загрузить комнаты';
   if (S.screen === 'rooms') render();
 }
+=======
+  render();
+}
+>>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
 function renderHome() {
   paint(`${hero()}
     <p class="hello"><span>Вы играете как <b>${esc(S.name)}</b></span>${S.hello.telegram ? '' : '<button class="sup-link" id="rename">изменить</button>'}</p>
@@ -321,12 +381,18 @@ function renderHome() {
       <button class="btn wide" id="queueOpen" ${!S.ready ? 'disabled' : ''}>Случайный соперник</button>
       <button class="btn ghost wide" id="roomsOpen">Создать комнату</button>
       <a class="btn ghost wide home-link" href="${esc(trainingHref)}">Тренировка с ботом</a>
+<<<<<<< HEAD
       <button class="btn ghost wide" id="ratingOpen">Рейтинг</button>
+=======
+>>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
       <button class="btn ghost wide" id="profile">Мой профиль</button>
     </section>`, () => {
     $('queueOpen').onclick = () => { openScreen('queue'); changeQueue('queue_join'); };
     $('roomsOpen').onclick = () => openScreen('rooms');
+<<<<<<< HEAD
     $('ratingOpen').onclick = () => openScreen('rating');
+=======
+>>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
     $('profile').onclick = () => { openScreen('profile'); refreshProfile(); };
     $('rename') && ($('rename').onclick = () => { S.name = ''; render(); });
   });
@@ -344,6 +410,7 @@ function renderQueue() {
     $('queueCancel').onclick = () => S.ready ? changeQueue('queue_cancel') : openScreen('home');
   });
 }
+<<<<<<< HEAD
 function savedRooms() {
   if (S.roomsBusy && !S.rooms) return '<p class="wait">Загружаем комнаты…</p>';
   if (S.roomsErr) return `<p class="err" aria-live="polite">${esc(S.roomsErr)}</p>`;
@@ -354,6 +421,8 @@ function savedRooms() {
       <small>Код ${esc(r.code)} · участников: ${r.players} · ваших матчей: ${r.games} · очков: ${r.points}</small></button>
     <button class="room-del" data-forget="${esc(r.code)}" aria-label="Убрать ${esc(r.title || r.code)} из списка" title="Убрать из списка">×</button></li>`).join('')}</ul>`;
 }
+=======
+>>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
 function renderRooms() {
   const disabled = !S.ready || S.roomBusy ? 'disabled' : '';
   const request = async code => {
@@ -372,6 +441,7 @@ function renderRooms() {
         <input id="code" class="field code" maxlength="8" autocomplete="off" autocapitalize="characters" placeholder="Код" value="${esc(S.roomCode)}">
         <button class="btn" ${disabled}>Войти</button></form>
       <p class="err" aria-live="polite">${esc(S.joinErr)}</p>
+<<<<<<< HEAD
     </section>
     <section><h2>Мои комнаты</h2>${savedRooms()}</section>`, () => {
     $('create').onclick = () => request('');
@@ -389,6 +459,30 @@ function renderRooms() {
 // Заголовок комнаты: выход в меню — в закреплённой кнопке «Главная».
 function nav(title) {
   return `<div class="roomcap">${esc(title)}</div>`;
+=======
+      <button class="btn ghost wide" id="backHome" ${S.roomBusy ? 'disabled' : ''}>← В главное меню</button>
+    </section>`, () => {
+    $('create').onclick = () => request('');
+    $('code').oninput = e => { S.roomCode = e.target.value; };
+    $('jf').onsubmit = e => { e.preventDefault(); const c = $('code').value.trim(); if (c) request(c); };
+    $('backHome').onclick = () => openScreen('home');
+  });
+}
+function nav(title) {
+  return `<nav class="nav"><button class="exit" id="exit">← Выйти</button><span>${esc(title)}</span></nav>`;
+}
+function bindExit(inMatch) {
+  const b = $('exit'); if (!b) return;
+  b.onclick = async () => {
+    if (inMatch && !b.dataset.armed) {
+      b.dataset.armed = '1'; b.textContent = 'Выйти? Матч продолжится без вас'; b.classList.add('armed');
+      setTimeout(() => { delete b.dataset.armed; b.textContent = '← Выйти'; b.classList.remove('armed'); }, 3000);
+      return;
+    }
+    await send('leave'); S.room = null; S.wantRoom = null; store.set('room', null);
+    history.replaceState(null, '', location.pathname + (fromTraining ? '?from=training' : '') + location.hash); render();
+  };
+>>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
 }
 function inviteLink(code) {
   const h = S.hello;
@@ -398,6 +492,7 @@ function peopleList(r) {
   return `<ul class="people">${r.players.map(p => `<li class="${p.uid === r.me ? 'me' : ''}${p.online ? '' : ' off'}"><span class="dot"></span>${esc(p.name)}${p.uid === r.me ? ' (вы)' : ''}
     <span class="tag">${p.uid === r.hostUid ? 'создатель' : p.online ? '' : 'не в сети'}</span></li>`).join('')}</ul>`;
 }
+<<<<<<< HEAD
 function groupTable(title, rows, empty) {
   const head = '<thead><tr><th>Игрок</th><th>Очков</th><th>Матчей</th><th>Побед</th><th>Лучший</th></tr></thead>';
   const body = rows?.length
@@ -411,27 +506,42 @@ function groupTables(r) {
   const month = new Date().toLocaleString('ru-RU', { month: 'long' });
   return groupTable('Таблица группы · всё время', r.seasonAll, 'Сыграйте первый матч — таблица группы появится.')
     + groupTable(`Этот месяц · ${month}`, r.season, 'В этом месяце ещё не играли.');
+=======
+function seasonTable(r) {
+  if (!r.season?.length) return '';
+  const month = new Date().toLocaleString('ru-RU', { month: 'long' });
+  return `<section><h2>Сезон комнаты · ${esc(month)}</h2><div class="tablewrap"><table class="season"><thead><tr><th>Игрок</th><th>Побед</th><th>Матчей</th><th>Очков</th><th>Лучший</th></tr></thead><tbody>
+    ${r.season.map(s => `<tr><td>${esc(s.name || 'Игрок')}</td><td>${s.wins}</td><td>${s.games}</td><td>${s.points}</td><td>${s.best}</td></tr>`).join('')}</tbody></table></div></section>`;
+>>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
 }
 function renderLobby() {
   const r = S.room, host = r.hostUid === r.me, n = r.players.filter(p => p.online).length;
   const seg = (k, opts) => `<div class="seg" role="group">${opts.map(([v, t]) => `<button data-k="${k}" data-v="${v}" aria-pressed="${String(r.settings[k]) === String(v)}" ${host ? '' : 'disabled'}>${t}</button>`).join('')}</div>`;
+<<<<<<< HEAD
   paint(`${nav(r.title || 'Комната')}
+=======
+  paint(`${nav('Комната')}
+>>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
     <div class="roomcode"><div><small>Код комнаты</small><b>${esc(r.code)}</b></div><button class="btn" id="inv">Пригласить</button></div>
     <p class="msg soft" id="invmsg" aria-live="polite"></p>
     <h2>Игроки · ${n} из 8</h2>${peopleList(r)}
     <section><h2>Настройки</h2>
+<<<<<<< HEAD
       ${host ? `<div class="setting"><span>Название группы</span>
         <form id="tf" class="row"><label for="tname" class="sr">Название группы</label>
           <input id="tname" class="field" maxlength="40" autocomplete="off" placeholder="Например, «Дворовая лига»" value="${esc(S.titleDraft.code === r.code ? S.titleDraft.text : r.title || '')}">
           <button class="btn">Сохранить</button></form>
         <p class="sub">Название увидят участники в «Мои комнаты» и таблице группы.</p></div>`
       : `<p class="sub">Группа: ${esc(r.title || 'без названия')}. Название меняет создатель комнаты в лобби.</p>`}
+=======
+>>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
       <div class="setting"><span>Сложность</span>${seg('level', Object.entries(LEVELS))}</div>
       <div class="setting"><span>Время на ответ в раундах с клубами</span>${seg('answerTime', [[15, '15 с'], [30, '30 с'], [45, '45 с'], [60, '60 с']])}</div>
       <p class="sub">В финальном раунде — ${r.settings.finalTime} секунд на каждый этап.${host ? '' : ' Настройки меняет создатель комнаты.'}</p>
     </section>
     ${host ? `<button class="btn wide" id="start" ${n < 2 ? 'disabled' : ''}>${n < 2 ? 'Ждём хотя бы одного друга' : 'Начать матч'}</button>` : '<p class="wait">Ждём, пока создатель комнаты начнёт матч</p>'}
     <p class="err" id="err" aria-live="polite"></p>
+<<<<<<< HEAD
     ${groupTables(r)}`, () => {
         $('tname') && ($('tname').oninput = e => { S.titleDraft = { code: r.code, text: e.target.value }; });
     $('tf') && ($('tf').onsubmit = async e => {
@@ -440,6 +550,10 @@ function renderLobby() {
       if (x.error) $('err').textContent = x.error;
       else S.titleDraft = { code: '', text: '' };
     });
+=======
+    ${seasonTable(r)}`, () => {
+    bindExit(false);
+>>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
     $('inv').onclick = async () => {
       const url = inviteLink(r.code), text = `Сыграем в «Триквиз»? Комната ${r.code}`;
       try { if (navigator.share) { await navigator.share({ title: 'Триквиз', text, url }); return; } } catch { return; }
@@ -512,7 +626,12 @@ function renderRound() {
       : mine ? `<div class="mine">${result}<small>${R.ended ? 'Раунд завершён. Следующий через пару секунд…' : 'Ждём остальных. Чужие ответы откроются в конце матча.'}</small></div>`
         : '<div class="mine">Время вышло. 0 очков.<small>Следующий раунд через пару секунд…</small></div>'],
   ], () => {
+<<<<<<< HEAD
         bindInput('answer', 'pick');
+=======
+    bindExit(true);
+    bindInput('answer', 'pick');
+>>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
     $('skip') && ($('skip').onclick = async () => handleReply(await send('skip')));
   });
 }
@@ -543,14 +662,23 @@ function renderFinal() {
     ['msg', action],
     ['tries', tries],
   ], () => {
+<<<<<<< HEAD
         bindInput('guess', 'gpick');
+=======
+    bindExit(true);
+    bindInput('guess', 'gpick');
+>>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
     $('pass') && ($('pass').onclick = async () => handleReply(await send('pass')));
   });
 }
 function renderSpectator() {
   const r = S.room;
   paint(`${nav(`Комната ${r.code}`)}<div class="mine">Матч уже идёт. Вы сыграете в следующем.<small>${r.phase === 'round' ? `Раунд ${r.round.n} из ${r.round.total}` : `Финальный раунд, этап ${r.final.stage}`}</small></div>
+<<<<<<< HEAD
     ${statusChips(r, 'сделал ход')}<h2>Игроки</h2>${peopleList(r)}`);
+=======
+    ${statusChips(r, 'сделал ход')}<h2>Игроки</h2>${peopleList(r)}`, () => bindExit(false));
+>>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
 }
 function renderResults() {
   const r = S.room, R = r.results, host = r.hostUid === r.me;
@@ -567,8 +695,14 @@ function renderResults() {
       <p class="ex">Подходили: ${x.fit.length ? x.fit.map(esc).join(', ') : '—'}</p></div>`).join('')}
     <div class="rnd"><h3>Финал: загадан ${esc(R.final.name)}</h3>
       ${R.rows.map(p => `<div class="ans"><span>${esc(p.name)}</span><b>${p.finalStage ? `этап ${p.finalStage} · +${p.finalPts}` : 'не угадал'}</b></div>`).join('')}</div>
+<<<<<<< HEAD
     ${groupTables(r)}`, () => {
         $('again') && ($('again').onclick = async () => { const x = await send('start'); if (x.error) $('err').textContent = x.error; });
+=======
+    ${seasonTable(r)}`, () => {
+    bindExit(false);
+    $('again') && ($('again').onclick = async () => { const x = await send('start'); if (x.error) $('err').textContent = x.error; });
+>>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
     $('lobby') && ($('lobby').onclick = () => send('lobby'));
   });
 }

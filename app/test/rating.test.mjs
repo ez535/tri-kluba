@@ -97,6 +97,7 @@ test('профиль содержит рейтинг тренировок, от�
   assert.equal(p.rating.all.points, 0);
   assert.throws(() => db.saveTraining('a', { id: 't2', level: 'easy', playerPoints: MAX_MATCH_POINTS + 1, botPoints: 0 }));
 });
+<<<<<<< HEAD
 
 test('сохранённые комнаты: список, таблица группы и название', t => {
   const db = database(t);
@@ -138,3 +139,5 @@ test('профиль считает только матчи со случайн�
   db.addRoom('LEGACY', 'a', null, {});
   assert.equal(db.raw.prepare("SELECT kind FROM rooms WHERE code = 'LEGACY'").get().kind, 'friends');
 });
+=======
+>>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
