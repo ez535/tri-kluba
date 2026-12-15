@@ -263,7 +263,7 @@ function boardRows(board) {
   if (me.place && !hasMe && rows.length) cells.push(`<tr class="me gap"><td class="n">${me.place}</td>
     <td>${esc(S.name || 'Вы')} (вы)</td><td class="t">${me.points}</td><td>${me.games}</td><td>${me.best}</td></tr>`);
   if (!cells.length) return '<p class="wait">Здесь пока пусто. Завершите онлайн-матч — очки сразу попадут в рейтинг.</p>';
-  return `<div class="tablewrap"><table class="board" aria-label="Таблица рейтинга"><thead><tr>
+  return `<div class="tablewrap"><table class="rboard" aria-label="Таблица рейтинга"><thead><tr>
     <th>#</th><th>Игрок</th><th class="t">Очки</th><th>Матчи</th><th>Лучший</th></tr></thead><tbody>${cells.join('')}</tbody></table></div>`;
 }
 function renderRating() {

@@ -169,7 +169,6 @@ tr.fin td{border-bottom:2px solid var(--ink)}
 .sup-ctx{font-size:12px;color:var(--muted);margin:6px 2px 0}
 .sup-act{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
 .home-link{display:block;text-align:center;text-decoration:none}
-<<<<<<< HEAD
 .homenav{position:sticky;top:0;z-index:7;display:flex;margin:-12px 0 6px;padding:6px 0 8px;background:linear-gradient(var(--bg) 72%,transparent)}
 .homebtn{display:inline-block;border:1.5px solid var(--line);background:var(--surface);border-radius:999px;padding:6px 12px;font:700 13px/1 var(--body);color:var(--muted);text-decoration:none}
 /* рейтинг тренировок */
@@ -186,8 +185,6 @@ tr.fin td{border-bottom:2px solid var(--ink)}
 .ach li.done i{color:var(--gold)}
 .ach b{display:block;font-size:14px}
 .ach small{color:var(--muted);font-size:13px}
-=======
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
 </style>
 </head>
 <body>
@@ -10868,11 +10865,7 @@ let STATS=loadStats();
 
 // ---------- синхронизация тренировки (только на серверном маршруте) ----------
 const hostedTraining=/^\/training\/?$/.test(location.pathname)&&/^https?:$/.test(location.protocol);
-<<<<<<< HEAD
 const homeLink=hostedTraining?`<div class="homenav"><a class="homebtn" href="/?from=training${esc(location.hash)}">← Главная</a></div>`:'';
-=======
-const homeLink=hostedTraining?`<a class="btn ghost wide home-link" href="/?from=training${esc(location.hash)}">← В главное меню</a>`:'';
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
 const trainingSync=hostedTraining?(()=>{
   const initData=new URLSearchParams(location.hash.slice(1)).get('tgWebAppData');
   const get=k=>{try{return localStorage.getItem(k);}catch{return null;}};
@@ -10931,7 +10924,6 @@ const trainingSync=hostedTraining?(()=>{
   }
   window.addEventListener('online',()=>{clearTimeout(retry);retry=null;flush();});
   flush();
-<<<<<<< HEAD
   const sync=(level,playerPoints,botPoints)=>{
     const result={id:id(),level,playerPoints,botPoints};
     set(prefix+result.id,JSON.stringify(result));memory.set(result.id,result);flush();
@@ -10964,14 +10956,6 @@ function loadRating(){
   ws.onclose=()=>{clearTimeout(timeout);ratingLoading=false;};
 }
 
-=======
-  return (level,playerPoints,botPoints)=>{
-    const result={id:id(),level,playerPoints,botPoints};
-    set(prefix+result.id,JSON.stringify(result));memory.set(result.id,result);flush();
-  };
-})():null;
-
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
 // ---------- состояние ----------
 let G=null,timer=null;
 const app=document.getElementById('app');
@@ -11241,11 +11225,7 @@ function showResults(){
   Object.assign(G,{ut,bt,uf,bf,res,screen:'results'});
   if(!G.saved){G.saved=true;STATS.played++;
     if(res>0){STATS.wins[G.level]++;STATS.prog[G.level]++;if(STATS.prog[G.level]>=G.L.need){STATS.prog[G.level]=0;STATS.hints++;G.gotHint=true;}}
-<<<<<<< HEAD
     saveStats(STATS);trainingSync?.(G.level,ut,bt);setTimeout(loadRating,1200);}
-=======
-    saveStats(STATS);trainingSync?.(G.level,ut,bt);}
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
   render();
 }
 
@@ -11265,7 +11245,6 @@ function render(){
   if(G.screen==='final')return renderFinal();
   if(G.screen==='results')return renderResults();
 }
-<<<<<<< HEAD
 function ratingHTML(b){
   const pct=b.next?Math.min(100,Math.round(b.points/b.next.points*100)):100;
   const done=b.achievements.filter(a=>a.done).length;
@@ -11275,8 +11254,6 @@ function ratingHTML(b){
     <h3>Достижения · ${done} из ${b.achievements.length}</h3>
     <ul class="ach">${b.achievements.map(a=>`<li class="${a.done?'done':''}"><i aria-hidden="true">${a.done?'★':'☆'}</i><div><b>${esc(a.title)}</b><small>${esc(a.desc)}${a.done||a.goal===1?'':` · ${a.progress} из ${a.goal}`}</small></div></li>`).join('')}</ul>`;
 }
-=======
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
 function renderMenu(){
   G=G||{};G.screen='menu';clearInterval(timer);
   const on=new Set(STATS.leagues),combos=on.size?allTriples(allowedClubs()).length:0;
@@ -11299,10 +11276,7 @@ function renderMenu(){
     <label class="check"><input type="checkbox" id="finalAll" ${STATS.finalAll?'checked':''}><span>В финальном раунде загадывать игроков из всех лиг, а не только из выбранных</span></label>
   </section>
   <section><h2>Выберите уровень</h2><p class="sub">Разминка перед игрой с друзьями: один на один с ботом, три уровня сложности.</p><div class="levels${combos?'':' off'}">${lv}</div></section>
-<<<<<<< HEAD
   ${trainingSync?.uid?`<section><h2>Рейтинг тренировок</h2>${RATING?ratingHTML(RATING):'<p class="sub">Загружаем ваш рейтинг…</p>'}</section>`:''}
-=======
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
   <p class="meta">Подсказок накоплено: <b>${STATS.hints}</b>. Матчей сыграно: ${STATS.played}.</p>
   <details class="rules"><summary>Как считаются очки</summary>
     <p>Игрок играл за все три клуба: 5 очков, за два: 3, за один: 1. Малоизвестный игрок за все три клуба — 6 очков. Если вы уже называли этого игрока в матче, максимум 3 очка.</p>
@@ -11403,10 +11377,7 @@ function updStatus(){const el=document.getElementById('status');if(!el)return;
 function updMsg(){const m=document.getElementById('msg');if(m)m.textContent=G.screen==='round'?G.rounds[G.round].msg:G.final.msg;}
 
 render();
-<<<<<<< HEAD
 loadRating();
-=======
->>>>>>> 857c83ecf5be0be765712bd1126731c6629c7713
 </script>
 </body>
 </html>
