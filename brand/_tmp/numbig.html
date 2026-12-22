@@ -1,0 +1,14 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@800&family=Rubik:wght@800&family=Golos+Text:wght@800;900&family=Onest:wght@800&family=Wix+Madefor+Display:wght@800&family=Geologica:wght@800&family=Sofia+Sans:wght@800&family=Commissioner:wght@800&family=Nunito+Sans:wght@900&family=Montserrat:wght@800&family=Inter:wght@800&family=Mulish:wght@900&display=block" rel="stylesheet">
+<style>
+body{margin:0;background:#DAB655;color:#132E29;width:1300px;padding:6px;display:flex;flex-wrap:wrap;gap:8px}
+.cell{padding:2px 6px}
+.cell b{display:block;font:11px monospace;color:#111}
+.n{font-size:110px;line-height:1}
+</style></head><body>
+<script>
+const fonts=['Manrope:800','Onest:800','Golos Text:800','Golos Text:900','Wix Madefor Display:800','Geologica:800','Commissioner:800','Sofia Sans:800','Nunito Sans:900','Rubik:800','Inter:800','Mulish:900','Montserrat:800'];
+for(const f of fonts){const [name,w]=f.split(':');const d=document.createElement('div');d.className='cell';
+ d.innerHTML='<b>'+f+'</b><div class="n" style="font-family:\''+name+'\';font-weight:'+(w||'800')+'">01</div>';
+ document.body.appendChild(d);}
+</script></body></html>

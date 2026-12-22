@@ -1,0 +1,24 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@800&family=Rubik:wght@700;800&family=Golos+Text:wght@800;900&family=Onest:wght@800&family=Inter:wght@800&family=Inter+Tight:wght@800&family=Montserrat:wght@800&family=Nunito+Sans:wght@900&family=Wix+Madefor+Display:wght@800&family=Geologica:wght@800&family=Sofia+Sans:wght@800&family=Commissioner:wght@800&family=Poppins:wght@800&family=Ubuntu:wght@700&family=Noto+Sans:wght@800&family=Fira+Sans:wght@800&family=Jost:wght@800&family=Outfit:wght@800&family=DM+Sans:wght@800&family=Figtree:wght@800&family=Plus+Jakarta+Sans:wght@800&family=Mulish:wght@900&family=Work+Sans:wght@800&family=Raleway:wght@800&family=PT+Sans:wght@700&family=Open+Sans:wght@800&family=Roboto:wght@900&display=block" rel="stylesheet">
+<style>
+body{margin:0;background:#101d30;color:#fff5dc;width:1100px}
+.row{display:flex;align-items:baseline;gap:14px;padding:0 14px;white-space:nowrap;border-bottom:1px solid #223}
+.lbl{width:150px;font:12px monospace;color:#9ab;flex:none}
+.sample{font-size:44px;line-height:1.25}
+.num{font-size:22px}
+.orig{position:relative;height:110px;overflow:hidden;margin-bottom:6px}
+.orig img{position:absolute;left:-70px;top:-215px;width:2160px;height:2700px}
+.orig2{position:relative;height:120px;overflow:hidden;margin-bottom:6px}
+.orig2 img{position:absolute;left:-160px;top:-1770px;width:2160px;height:2700px}
+.orig3{position:relative;height:120px;overflow:hidden;margin-bottom:6px}
+.orig3 img{position:absolute;left:-160px;top:-2370px;width:2160px;height:2700px}
+</style></head><body>
+<div class="orig"><img src="../trikviz-ad-portrait.png"></div>
+<div class="orig2"><img src="../trikviz-ad-portrait.png"></div>
+<div class="orig3"><img src="../trikviz-ad-portrait.png"></div>
+<script>
+const fonts=['Manrope','Rubik:700','Rubik:800','Golos Text:800','Golos Text:900','Onest:800','Inter:800','Inter Tight:800','Montserrat:800','Nunito Sans:900','Wix Madefor Display:800','Geologica:800','Sofia Sans:800','Commissioner:800','Poppins:800','Ubuntu:700','Noto Sans:800','Fira Sans:800','Jost:800','Outfit:800','DM Sans:800','Figtree:800','Plus Jakarta Sans:800','Mulish:900','Work Sans:800','Raleway:800','PT Sans:700','Open Sans:800','Roboto:900'];
+for(const f of fonts){const [name,w]=f.split(':');const d=document.createElement('div');d.className='row';
+ d.innerHTML='<span class="lbl">'+f+'</span><span class="sample" style="font-family:\''+name+'\';font-weight:'+(w||'800')+'">Кто играл за 01 Обыграешь Рд</span>';
+ document.body.appendChild(d);}
+</script></body></html>

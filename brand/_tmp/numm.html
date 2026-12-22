@@ -1,0 +1,11 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@800&family=Rubik:wght@800&family=Golos+Text:wght@800;900&family=Onest:wght@800&family=Wix+Madefor+Display:wght@800&family=Geologica:wght@800&family=Sofia+Sans:wght@800&family=Commissioner:wght@800&family=Nunito+Sans:wght@900&family=Mulish:wght@900&display=block" rel="stylesheet">
+<style>
+body{margin:0;background:#101d30;width:1080px}
+.c{position:absolute;left:0;width:1080px;height:40px;background:#DAB655;color:#132E29;font-size:26px;line-height:40px;white-space:nowrap}
+.c span{position:absolute;left:10px}
+</style></head><body>
+<script>
+const fonts=['Manrope:800','Rubik:800','Golos Text:800','Golos Text:900','Onest:800','Wix Madefor Display:800','Geologica:800','Sofia Sans:800','Commissioner:800','Nunito Sans:900','Mulish:900'];
+fonts.forEach((f,i)=>{const [name,w]=f.split(':');const d=document.createElement('div');d.className='c';d.style.top=(i*40)+'px';d.innerHTML='<span style="font-family:\''+name+'\';font-weight:'+(w||'800')+'">01</span>';document.body.appendChild(d);});
+</script></body></html>

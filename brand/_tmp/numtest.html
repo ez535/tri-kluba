@@ -1,0 +1,17 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@700;800&family=Rubik:wght@700;800&family=Golos+Text:wght@700;800;900&family=Onest:wght@800&family=Wix+Madefor+Display:wght@800&family=Geologica:wght@800&family=Sofia+Sans:wght@800&family=Commissioner:wght@800&family=Nunito+Sans:wght@900&family=Montserrat:wght@800&family=Inter:wght@800&family=Mulish:wght@900&family=Plus+Jakarta+Sans:wght@800&family=Figtree:wght@800&family=DM+Sans:wght@800&family=Outfit:wght@800&family=Work+Sans:wght@800&family=Noto+Sans:wght@800&family=Fira+Sans:wght@800&family=Raleway:wght@800&family=Open+Sans:wght@800&family=Roboto:wght@900&family=Jost:wght@800&family=Poppins:wght@800&family=PT+Sans:wght@700&family=Ubuntu:wght@700&display=block" rel="stylesheet">
+<style>
+body{margin:0;background:#DAB655;color:#132E29;width:1200px;padding:6px;display:flex;flex-wrap:wrap;gap:6px}
+.cell{width:190px;background:#DAB655;padding:4px}
+.cell b{display:block;font:11px monospace;color:#333;background:#fff1}
+.n{font-size:64px;line-height:1;font-weight:800}
+.orig{width:520px;height:300px;overflow:hidden;position:relative;background:#DAB655}
+.orig img{position:absolute;left:-880px;top:-4680px;width:8640px;height:10800px}
+</style></head><body>
+<div class="orig"><img src="../trikviz-ad-portrait.png"></div>
+<script>
+const fonts=['Manrope:800','Manrope:700','Rubik:700','Rubik:800','Golos Text:700','Golos Text:800','Golos Text:900','Onest:800','Wix Madefor Display:800','Geologica:800','Sofia Sans:800','Commissioner:800','Nunito Sans:900','Montserrat:800','Inter:800','Mulish:900','Plus Jakarta Sans:800','Figtree:800','DM Sans:800','Outfit:800','Work Sans:800','Noto Sans:800','Fira Sans:800','Raleway:800','Open Sans:800','Roboto:900','Jost:800','Poppins:800','PT Sans:700','Ubuntu:700'];
+for(const f of fonts){const [name,w]=f.split(':');const d=document.createElement('div');d.className='cell';
+ d.innerHTML='<b>'+f+'</b><div class="n" style="font-family:\''+name+'\';font-weight:'+(w||'800')+'">01 02</div>';
+ document.body.appendChild(d);}
+</script></body></html>

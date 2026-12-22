@@ -38,6 +38,18 @@ const S = {
 };
 const now = () => Date.now() + S.offset;
 const fromTraining = new URLSearchParams(location.search).get('from') === 'training';
+// Рекламная метка (?ref=tg_fut_01_a) и приглашение друга (?invite=код). В Telegram — startapp=ref_… / inv_….
+const visitParams = (() => { const p = new URLSearchParams(location.search); return { ref: p.get('ref'), invite: p.get('invite') }; })();
+const START_VISIT = /^(ref|inv)_(.+)$/i;
+let landed = false;
+function reportLanding(startParam) {
+  if (landed || fromTraining) return;
+  landed = true;
+  const visit = { ...visitParams };
+  const sp = START_VISIT.exec(startParam || '');
+  if (sp) visit[sp[1].toLowerCase() === 'ref' ? 'ref' : 'invite'] = sp[2];
+  send('event', { event: 'landing_open', ref: visit.ref || null, invite: visit.invite || null });
+}
 const trainingHref = '/training' + (tgData ? location.hash : '');
 
 function connect() {
@@ -82,14 +94,15 @@ function banner(text) { const b = $('banner'); b.hidden = !text; b.textContent =
 
 async function onHello(m) {
   const firstHello = !S.hello;
-  S.hello = m; S.uid = m.uid; S.profile = m.profile || null; S.ready = true;
+  S.hello = m; S.uid = m.uid; S.profile = m.profile || null; S.wallet = m.wallet || null; S.ready = true;
   resetActivity();
+  reportLanding(m.startParam);
   flushTraining();
   if (!tgData || m.telegram) store.set('uid', m.uid);
   if (m.name) { S.name = m.name; store.set('name', m.name); }
   else if (S.name) { const r = await send('name', { name: S.name }); if (r.error) S.name = ''; }
   banner('');
-  if (firstHello && !fromTraining && m.startParam) S.wantRoom = m.startParam;
+  if (firstHello && !fromTraining && m.startParam && !START_VISIT.test(m.startParam)) S.wantRoom = m.startParam;
   if (S.wantRoom && S.name) await join(S.wantRoom, true);
   else render();
 }
@@ -139,9 +152,12 @@ async function flushTraining() {
       let result;
       try { result = JSON.parse(localStorage.getItem(key)); } catch { continue; }
       if (!result || key !== prefix + result.id) continue;
-      const { id, level, playerPoints, botPoints } = result;
-      const r = await send('training_result', { id, level, playerPoints, botPoints });
-      if (r.ok !== true) break;
+      const { id, level, playerPoints, botPoints, event } = result;
+      // В очереди тренировки лежат и события воронки (начало тренировки, переход по метке).
+      const r = event ? await send('event', { event, level, ref: result.ref, invite: result.invite })
+        : await send('training_result', { id, level, playerPoints, botPoints });
+      if (r.ok !== true && !(event && r.error)) break;   // отвергнутое событие не держит очередь
+      if (r.wallet) { S.wallet = r.wallet; if (!S.room && S.name && S.screen !== 'queue') render(); }
       localStorage.removeItem(key); synced = true;
       await new Promise(resolve => setTimeout(resolve, 300));
     }
@@ -236,6 +252,7 @@ function renderName() {
 async function refreshProfile() {
   const r = await send('profile');
   if (r.profile) S.profile = r.profile;
+  if (r.ok) S.wallet = r.wallet || null;
   if (S.screen === 'profile' && !S.room) render();
 }
 const monthName = period => {
@@ -249,7 +266,21 @@ function renderProfile() {
     </tbody></table></div>${note ? `<p class="sub">${note}</p>` : ''}</section>`;
   paint(`<h1>Мой профиль</h1><h2>${esc(S.name)}</h2>
     ${stats('Онлайн-матчи', [p.games, p.wins, p.draws, p.losses], 'Игры со случайным соперником. Очки и место в рейтинге — в разделе «Рейтинг», игры в комнатах друзей — в таблице группы.')}
-    ${stats('Тренировки с ботом', [p.trainingGames, p.trainingWins, p.trainingDraws, p.trainingLosses], 'Звание, очки и достижения — в разделе «Тренировка с ботом».')}`);
+    ${stats('Тренировки с ботом', [p.trainingGames, p.trainingWins, p.trainingDraws, p.trainingLosses], 'Звание, очки и достижения — в разделе «Тренировка с ботом».')}
+    ${S.wallet ? `<section><h2>Импульсы · ${S.wallet.balance}</h2><p class="sub">Начисляются за первую тренировку, победы над ботом, достижения и друзей, которые пришли по вашей ссылке и сыграли.</p></section>` : ''}`);
+}
+// Ссылка-приглашение: в ней отдельный код, а не ваш идентификатор. Награда — только когда друг сыграет.
+async function inviteFriend() {
+  const msg = $('invFriendMsg');
+  const r = await send('invite_code');
+  if (r.error) { if (msg) msg.textContent = r.error; return; }
+  send('event', { event: 'invite_clicked', kind: 'friend' });
+  const h = S.hello;
+  const url = h.bot && h.app ? `https://t.me/${h.bot}/${h.app}?startapp=inv_${r.code}` : `${location.origin}/?invite=${r.code}`;
+  const text = 'Назови футболиста, который играл за все три клуба. Сыграем в «Триквиз»?';
+  try { if (navigator.share) { await navigator.share({ title: 'Триквиз', text, url }); return; } } catch { return; }
+  try { await navigator.clipboard.writeText(`${text} ${url}`); if (msg) msg.textContent = 'Ссылка скопирована — отправьте её другу.'; }
+  catch { if (msg) msg.textContent = url; }
 }
 // ---------- рейтинг ----------
 const fmtDay = ms => new Date(ms).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', timeZone: 'UTC' });
@@ -316,14 +347,17 @@ async function loadRooms() {
 }
 function renderHome() {
   paint(`${hero()}
-    <p class="hello"><span>Вы играете как <b>${esc(S.name)}</b></span>${S.hello.telegram ? '' : '<button class="sup-link" id="rename">изменить</button>'}</p>
+    <p class="hello"><span>Вы играете как <b>${esc(S.name)}</b>${S.wallet ? ` · импульсы: <b>${S.wallet.balance}</b>` : ''}</span>${S.hello.telegram ? '' : '<button class="sup-link" id="rename">изменить</button>'}</p>
     <section class="stack" style="margin-top:18px">
       <button class="btn wide" id="queueOpen" ${!S.ready ? 'disabled' : ''}>Случайный соперник</button>
       <button class="btn ghost wide" id="roomsOpen">Создать комнату</button>
       <a class="btn ghost wide home-link" href="${esc(trainingHref)}">Тренировка с ботом</a>
       <button class="btn ghost wide" id="ratingOpen">Рейтинг</button>
       <button class="btn ghost wide" id="profile">Мой профиль</button>
+      <button class="btn ghost wide" id="invFriend" ${!S.ready ? 'disabled' : ''}>Позвать друга</button>
+      <p class="msg soft" id="invFriendMsg" aria-live="polite"></p>
     </section>`, () => {
+    $('invFriend').onclick = inviteFriend;
     $('queueOpen').onclick = () => { openScreen('queue'); changeQueue('queue_join'); };
     $('roomsOpen').onclick = () => openScreen('rooms');
     $('ratingOpen').onclick = () => openScreen('rating');
@@ -442,6 +476,7 @@ function renderLobby() {
     });
     $('inv').onclick = async () => {
       const url = inviteLink(r.code), text = `Сыграем в «Триквиз»? Комната ${r.code}`;
+      send('event', { event: 'invite_clicked', kind: 'room' });
       try { if (navigator.share) { await navigator.share({ title: 'Триквиз', text, url }); return; } } catch { return; }
       try { await navigator.clipboard.writeText(`${text}: ${url}`); $('invmsg').textContent = 'Ссылка скопирована — отправьте её друзьям.'; }
       catch { $('invmsg').textContent = url; }

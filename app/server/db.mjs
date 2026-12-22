@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { MAX_MATCH_POINTS, seasonOf, seasonEnds, botRating } from './rating.mjs';
+import { collectMetrics } from './metrics.mjs';
 
 // Используется и закрытым CLI, в том числе для базы до миграции.
 export function readAnalytics(db, since) {
@@ -56,6 +57,30 @@ export function openDb(file) {
       uid TEXT NOT NULL, id TEXT NOT NULL, level TEXT NOT NULL,
       player_points INTEGER NOT NULL, bot_points INTEGER NOT NULL, finished INTEGER NOT NULL,
       PRIMARY KEY (uid, id));
+    CREATE TABLE IF NOT EXISTS user_attribution (
+      uid TEXT PRIMARY KEY, first_ref TEXT, first_seen INTEGER NOT NULL,
+      last_ref TEXT, last_seen INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS analytics_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL, event TEXT NOT NULL,
+      ref TEXT, created INTEGER NOT NULL, data TEXT);
+    CREATE INDEX IF NOT EXISTS analytics_events_created ON analytics_events(created);
+    CREATE INDEX IF NOT EXISTS analytics_events_ref ON analytics_events(ref, created);
+    CREATE INDEX IF NOT EXISTS analytics_events_uid ON analytics_events(uid, event, created);
+    -- Внутренняя валюта («импульсы»): баланс меняет только сервер, каждая операция — в журнале.
+    CREATE TABLE IF NOT EXISTS wallets (
+      uid TEXT PRIMARY KEY, balance INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS wallet_transactions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL, amount INTEGER NOT NULL,
+      reason TEXT NOT NULL, reference_id TEXT, created INTEGER NOT NULL);
+    -- Одна и та же награда (причина + повод) не начисляется дважды.
+    CREATE UNIQUE INDEX IF NOT EXISTS wallet_tx_once ON wallet_transactions(uid, reason, reference_id);
+    CREATE INDEX IF NOT EXISTS wallet_tx_created ON wallet_transactions(created);
+    -- Приглашения: в ссылке не uid (он служит ключом входа гостя), а отдельный код.
+    CREATE TABLE IF NOT EXISTS invite_codes (uid TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS invites (
+      invitee TEXT PRIMARY KEY, inviter TEXT NOT NULL, created INTEGER NOT NULL,
+      first_game INTEGER, second_stage INTEGER);
+    CREATE INDEX IF NOT EXISTS invites_inviter ON invites(inviter, created);
   `);
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -236,5 +261,7 @@ export function openDb(file) {
       return { kind, period, ends: kind === 'season' ? seasonEnds(period) : null, rows, me: uid ? myRating(uid, period) : null };
     },
     adminSummary: (since = 0) => readAnalytics(db, since),
+    // Полная сводка для /metrics и закрытого отчёта: агрегаты, рейтинг и ряды по дням.
+    metrics: (opts = {}) => collectMetrics(db, opts),
   };
 }

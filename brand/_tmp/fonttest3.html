@@ -1,0 +1,25 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@800&family=Rubik:wght@800&family=Golos+Text:wght@700;800;900&family=Onest:wght@800&family=Wix+Madefor+Display:wght@800&family=Geologica:wght@800&family=Sofia+Sans:wght@800&family=Commissioner:wght@800&family=Nunito+Sans:wght@900&family=Montserrat:wght@800&family=Inter:wght@800&family=Mulish:wght@900&display=block" rel="stylesheet">
+<style>
+body{margin:0;background:#101d30;color:#fff5dc;width:1300px;padding:6px}
+.orig{display:flex;gap:10px;align-items:flex-start;margin-bottom:6px}
+.crop{overflow:hidden;position:relative;flex:none}
+.crop img{position:absolute}
+.row{display:flex;align-items:center;gap:14px;border-bottom:1px solid #234;padding:5px 0;white-space:nowrap}
+.lbl{width:150px;font:12px monospace;color:#9ab;flex:none}
+.s1{font-size:78px;line-height:1.1;color:#132E29;background:#FFF5DC;padding:0 10px;border-radius:8px}
+.s2{font-size:69px;line-height:1.15;color:#FFAA52}
+.s3{font-size:52px;line-height:1.1;color:#132E29;background:#DAB655;padding:0 8px;border-radius:6px}
+</style></head><body>
+<div class="orig">
+  <div class="crop" style="width:400px;height:220px"><img src="../trikviz-ad-portrait.png" style="left:-180px;top:-1780px;width:2160px;height:2700px"></div>
+  <div class="crop" style="width:300px;height:220px"><img src="../trikviz-ad-portrait.png" style="left:-200px;top:-1165px;width:2160px;height:2700px"></div>
+  <div class="crop" style="width:400px;height:220px"><img src="../trikviz-ad-portrait.png" style="left:-140px;top:-2370px;width:2160px;height:2700px"></div>
+</div>
+<script>
+const fonts=['Manrope:800','Rubik:800','Golos Text:700','Golos Text:800','Golos Text:900','Onest:800','Wix Madefor Display:800','Geologica:800','Sofia Sans:800','Commissioner:800','Nunito Sans:900','Montserrat:800','Inter:800','Mulish:900'];
+for(const f of fonts){const [name,w]=f.split(':');const d=document.createElement('div');d.className='row';
+ const st='font-family:\''+name+'\';font-weight:'+(w||'800');
+ d.innerHTML='<span class="lbl">'+f+'</span><span class="s1" style="'+st+'">Мадрид</span><span class="s2" style="'+st+'">Обыграй</span><span class="s3" style="'+st+'">01</span>';
+ document.body.appendChild(d);}
+</script></body></html>

@@ -11,6 +11,8 @@ import { openDb } from './db.mjs';
 import { Room, DEFAULT_SETTINGS } from './room.mjs';
 import { verifyInitData, startBot } from './telegram.mjs';
 import { MAX_MATCH_POINTS } from './rating.mjs';
+import { metricsResponse } from './metrics.mjs';
+import { createGrowth } from './growth.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ENV = {
@@ -19,13 +21,23 @@ const ENV = {
   botToken: process.env.BOT_TOKEN || '',
   appShortName: process.env.APP_SHORT_NAME || '',
   dataDir: process.env.DATA_DIR || path.join(here, '../var'),
+  // Закрытый /metrics и /admin/metrics: без токена оба отвечают 404.
+  adminToken: process.env.ADMIN_TOKEN || '',
+  // Импульсы: off — выключены, ab — только у тестовой половины игроков, on — у всех.
+  walletMode: process.env.WALLET_MODE || 'off',
+  // Часовой пояс календарного дня для D1/D7 и дневных лимитов (по умолчанию Москва, UTC+3).
+  tzOffsetMin: process.env.METRICS_TZ_OFFSET_MIN && Number.isFinite(+process.env.METRICS_TZ_OFFSET_MIN)
+    ? +process.env.METRICS_TZ_OFFSET_MIN : 180,
 };
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 
 const engine = createEngine(JSON.parse(fs.readFileSync(path.join(here, '../data/game-data.json'), 'utf8')));
 const db = openDb(path.join(ENV.dataDir, 'game.sqlite'));
 db.abortOpenMatches();
-log(`База игроков: ${engine.PL.length}, финальный пул: ${engine.POOL.length}`);
+const growth = createGrowth(db.raw, { walletMode: ENV.walletMode, tzOffsetMin: ENV.tzOffsetMin });
+// Аналитика не должна ломать игру: ошибка записи события — только строка в журнале.
+const quietly = (what, fn) => { try { return fn(); } catch (e) { log(`Аналитика (${what}):`, e.message); return null; } };
+log(`База игроков: ${engine.PL.length}, финальный пул: ${engine.POOL.length}, импульсы: ${growth.mode}`);
 
 // ---------- комнаты ----------
 const rooms = new Map();               // code -> Room
@@ -46,11 +58,16 @@ function makeRoom(code, hostUid, chatId, settings, title) {
     engine, hostUid, chatId, settings, title,
     onChange: broadcast,
     onTitle: (r, t) => db.setRoomTitle(r.code, t),
-    onStarted: r => db.startMatch(r.code),
+    onStarted: r => {
+      const id = db.startMatch(r.code);
+      quietly('match_started', () => growth.matchStarted(r.code, r.match.players, id));
+      return id;
+    },
     onAborted: r => db.abortMatch(r.matchId),
     onFinished: (r, result) => {
       const winners = result.rows.filter(x => x.rank === 1).length;
-      db.saveMatch(r.code, result, result.rows.map(x => ({ uid: x.uid, points: x.total, win: x.rank === 1 && winners === 1 })), r.matchId);
+      const saved = db.saveMatch(r.code, result, result.rows.map(x => ({ uid: x.uid, points: x.total, win: x.rank === 1 && winners === 1 })), r.matchId);
+      if (saved) quietly('match_completed', () => growth.matchCompleted(r.code, result.rows, db.room(r.code)?.kind || 'friends'));
       for (const x of result.rows) db.saveRoomMember(r.code, x.uid);
       boards.delete(r.code);
       db.saveRoom(r.code, r.settings, r.hostUid);
@@ -106,6 +123,7 @@ const bot = startBot({
 // ---------- HTTP ----------
 const WEB = path.join(here, '../web');
 const TRAINING = path.join(here, '../../index.html');
+const ADMIN_PAGE = path.join(here, 'admin-metrics.html');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
 const server = http.createServer((req, res) => {
@@ -121,6 +139,21 @@ const server = http.createServer((req, res) => {
     const list = [...rooms.values()];
     return send(200, JSON.stringify({ rooms: list.length, matches: list.filter(r => r.phase === 'round' || r.phase === 'final').length,
       online: list.reduce((n, r) => n + r.onlineCount(), 0) }), 'application/json');
+  }
+  // Закрытые метрики: ?token=ADMIN_TOKEN или Authorization: Bearer. Без токена — 404.
+  if (url.pathname === '/metrics') {
+    const list = [...rooms.values()];
+    const r = metricsResponse(db.raw, { url, headers: req.headers }, { token: ENV.adminToken, tzOffsetMin: ENV.tzOffsetMin,
+      online: { rooms: list.length, matches: list.filter(x => x.phase === 'round' || x.phase === 'final').length,
+        players: list.reduce((n, x) => n + x.onlineCount(), 0) } });
+    return send(r.code, r.body, r.type);
+  }
+  // Закрытый дашборд: сама страница без цифр, данные она берёт из /metrics по токену.
+  if (url.pathname === '/admin/metrics' || url.pathname === '/admin/metrics/') {
+    if (!ENV.adminToken) return send(404, 'Not found');
+    return fs.readFile(ADMIN_PAGE, (err, body) => err ? send(404, 'Not found')
+      : send(200, body, MIME['.html'], { 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow',
+        'content-security-policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'" }));
   }
   let file;
   if (url.pathname === '/training' || url.pathname === '/training/') file = TRAINING;
@@ -178,7 +211,12 @@ const ws = attach(server, '/ws', sock => {
         if (c.uid) return;
         let tg = null;
         if (m.initData) tg = verifyInitData(String(m.initData), ENV.botToken);
-        if (tg) { c.uid = 'tg' + tg.id; c.name = db.user(c.uid)?.name || cleanName(tg.name); db.saveUser(c.uid, c.name, tg.id); }
+        if (tg) {
+          c.uid = 'tg' + tg.id;
+          const known = db.user(c.uid);
+          c.name = known?.name || cleanName(tg.name); db.saveUser(c.uid, c.name, tg.id);
+          if (!known) quietly('name_entered', () => growth.track(c.uid, 'name_entered', { telegram: true }));
+        }
         else {
           c.uid = typeof m.uid === 'string' && UID_RE.test(m.uid) && !/^tg\d+$/.test(m.uid) ? m.uid : crypto.randomBytes(12).toString('hex');
           c.name = db.user(c.uid)?.name || cleanName(m.name);
@@ -188,7 +226,8 @@ const ws = attach(server, '/ws', sock => {
         sockets.get(c.uid).add(c);
         c.sessionId = db.startSession(c.uid);
         sock.send(JSON.stringify({ t: 'hello', uid: c.uid, name: c.name, telegram: !!tg, startParam: tg?.startParam || null,
-          bot: bot?.username || null, app: ENV.appShortName || null, publicUrl: ENV.publicUrl, profile: db.profile(c.uid) }));
+          bot: bot?.username || null, app: ENV.appShortName || null, publicUrl: ENV.publicUrl, profile: db.profile(c.uid),
+          wallet: growth.wallet(c.uid) }));
         return;
       }
       if (!c.uid) return reply(i, { error: 'Нет соединения с профилем' });
@@ -196,7 +235,9 @@ const ws = attach(server, '/ws', sock => {
         case 'name': {
           const n = cleanName(m.name);
           if (n.length < 2) return reply(i, { error: 'Имя — от 2 до 20 символов' });
+          const first = !db.user(c.uid);
           c.name = n; db.saveUser(c.uid, n);
+          if (first) quietly('name_entered', () => growth.track(c.uid, 'name_entered'));
           const r = room(); if (r?.members.has(c.uid)) { r.members.get(c.uid).name = n; r.changed(); }
           return reply(i, { ok: true, name: n });
         }
@@ -220,14 +261,24 @@ const ws = attach(server, '/ws', sock => {
         case 'training_result': {
           if (!db.user(c.uid)) return reply(i, { error: 'Сначала представьтесь' });
           if (typeof m.id !== 'string' || !m.id || m.id.length > 128 || !['easy','medium','hard'].includes(m.level) || ![m.playerPoints,m.botPoints].every(x => Number.isSafeInteger(x) && x >= 0 && x <= MAX_MATCH_POINTS)) return reply(i, { error: 'Некорректный результат тренировки' });
-          db.saveTraining(c.uid, m);
-          return reply(i, { ok: true });
+          // Награду считает сервер по принятому им результату; повтор того же id ничего не начисляет.
+          const out = db.saveTraining(c.uid, m) ? quietly('training', () => growth.trainingCompleted(c.uid, m)) : null;
+          return reply(i, { ok: true, wallet: out?.wallet ?? growth.wallet(c.uid), rewards: out?.rewards || [] });
+        }
+        case 'event': {
+          const r = growth.clientEvent(c.uid, String(m.event || ''), m);
+          return reply(i, r.error ? r : { ok: true });
+        }
+        case 'invite_code': {
+          if (!c.name) return reply(i, { error: 'Сначала представьтесь' });
+          return reply(i, { ok: true, code: growth.inviteCode(c.uid) });
         }
         case 'create': {
           if (!c.name) return reply(i, { error: 'Сначала представьтесь' });
           const code = newCode();
           db.addRoom(code, c.uid, null, DEFAULT_SETTINGS);
           makeRoom(code, c.uid, null, DEFAULT_SETTINGS);
+          quietly('room_created', () => growth.track(c.uid, 'room_created', { room: code }));
           return enter(code, i);
         }
         case 'join': {
@@ -240,7 +291,7 @@ const ws = attach(server, '/ws', sock => {
           db.touchSession(c.sessionId, +m.activeMs || 0);
           return reply(i, { ok: true });
         }
-        case 'profile': return reply(i, { ok: true, profile: db.profile(c.uid) });
+        case 'profile': return reply(i, { ok: true, profile: db.profile(c.uid), wallet: growth.wallet(c.uid) });
         case 'leaderboard': {
           const kind = m.kind === 'season' ? 'season' : 'all';
           return reply(i, { ok: true, board: db.leaderboard(kind, c.uid) });

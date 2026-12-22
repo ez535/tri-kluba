@@ -1,0 +1,21 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@800&family=Rubik:wght@700;800&family=Golos+Text:wght@700;800;900&family=Onest:wght@800&family=Wix+Madefor+Display:wght@800&family=Geologica:wght@800&family=Sofia+Sans:wght@800&family=Commissioner:wght@800&family=Nunito+Sans:wght@900&family=Montserrat:wght@800&family=Inter:wght@800&family=Mulish:wght@900&display=block" rel="stylesheet">
+<style>
+body{margin:0;background:#101d30;color:#fff5dc;width:1200px;padding:8px}
+.row{display:flex;align-items:center;gap:10px;border-bottom:1px solid #234;padding:4px 0;white-space:nowrap}
+.lbl{width:150px;font:12px monospace;color:#9ab;flex:none}
+.nm{font-size:100px;line-height:1.1;color:#132E29;background:#FFF5DC;padding:0 8px}
+.od{display:flex;gap:16px;align-items:center}
+.oright{display:flex;gap:8px;align-items:center;padding:6px 0}
+.o1{width:520px;height:120px;overflow:hidden;position:relative;flex:none}
+.o1 img{position:absolute;left:-360px;top:-3560px;width:4320px;height:5400px}
+.o2{width:360px;height:300px;overflow:hidden;position:relative;flex:none}
+.o2 img{position:absolute;left:-440px;top:-2340px;width:4320px;height:5400px}
+</style></head><body>
+<div class="oright"><div class="o1"><img src="../trikviz-ad-portrait.png"></div><div class="o2"><img src="../trikviz-ad-portrait.png"></div></div>
+<script>
+const fonts=['Manrope:800','Rubik:700','Rubik:800','Golos Text:700','Golos Text:800','Golos Text:900','Onest:800','Wix Madefor Display:800','Geologica:800','Sofia Sans:800','Commissioner:800','Nunito Sans:900','Montserrat:800','Inter:800','Mulish:900'];
+for(const f of fonts){const [name,w]=f.split(':');const d=document.createElement('div');d.className='row';
+ d.innerHTML='<span class="lbl">'+f+'</span><span class="nm" style="font-family:\''+name+'\';font-weight:'+(w||'800')+'">Мадрид 01</span><span class="nm" style="font-family:\''+name+'\';font-weight:'+(w||'800')+';font-size:55px;background:#101d30;color:#FFAA52">Обыг</span>';
+ document.body.appendChild(d);}
+</script></body></html>

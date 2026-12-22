@@ -10906,8 +10906,10 @@ const trainingSync=hostedTraining?(()=>{
       current=next();
       if(!current){socket.close();return;}
       timeout=setTimeout(()=>socket.close(),8000);
-      const {id,level,playerPoints,botPoints}=current;
-      socket.send(JSON.stringify({t:'training_result',i:++i,id,level,playerPoints,botPoints}));
+      const {id,level,playerPoints,botPoints,event}=current;
+      // В той же очереди лежат события воронки (начало тренировки, переход по метке).
+      socket.send(JSON.stringify(event?{t:'event',i:++i,event,level,ref:current.ref,invite:current.invite}
+        :{t:'training_result',i:++i,id,level,playerPoints,botPoints}));
     };
     socket.onopen=()=>socket.send(JSON.stringify({t:'hello',uid:initData?null:uid,name:initData?'':get('tk-name')||'',initData}));
     socket.onmessage=e=>{
@@ -10918,7 +10920,7 @@ const trainingSync=hostedTraining?(()=>{
         sendNext();
       }else if(m.t==='res'&&current&&m.i===i){
         clearTimeout(timeout);
-        if(m.ok!==true){socket.close();return;}
+        if(m.ok!==true&&!(current.event&&m.error)){socket.close();return;}
         set(prefix+current.id,null);memory.delete(current.id);tries=0;
         // Не высылаем очередь одним пакетом: у WS есть ограничение частоты запросов.
         timeout=setTimeout(()=>{if(socket.readyState===WebSocket.OPEN)sendNext();},300);
@@ -10935,6 +10937,13 @@ const trainingSync=hostedTraining?(()=>{
     const result={id:id(),level,playerPoints,botPoints};
     set(prefix+result.id,JSON.stringify(result));memory.set(result.id,result);flush();
   };
+  sync.event=(event,data={})=>{
+    const item={id:id(),event,...data};
+    set(prefix+item.id,JSON.stringify(item));memory.set(item.id,item);flush();
+  };
+  // Ссылка с рекламной меткой могла вести сразу на тренировку.
+  {const p=new URLSearchParams(location.search),ref=p.get('ref'),invite=p.get('invite');
+    if(ref||invite)sync.event('landing_open',{ref,invite});}
   // Нужны и экрану рейтинга: тем же серверным профилем подтверждаем, чьи очки показываем.
   sync.uid=uid;sync.initData=initData;
   return sync;
@@ -10970,6 +10979,7 @@ const app=document.getElementById('app');
 function newGame(level){
   const L=LEVELS[level],allowed=allowedClubs(),tr=pickTriples(level,allowed);if(!tr.length)return;
   G={level,L,round:0,rounds:tr.map(t=>({triple:t})),used:new Set(),botUsed:new Set(),saved:false,allowed};
+  trainingSync?.event('training_started',{level});
   startRound();
 }
 function pickTier(tiers){let r=Math.random(),acc=0;for(let i=0;i<tiers.length;i++){acc+=tiers[i];if(r<acc)return i;}return 3;}

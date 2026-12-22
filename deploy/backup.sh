@@ -8,6 +8,9 @@ f="$DEST/game-$(date +%F).sqlite"
 sqlite3 "${DATA_DIR:-/var/lib/tri-kluba}/game.sqlite" ".backup '$f'"
 gzip -f "$f"
 find "$DEST" -name 'game-*.sqlite.gz' -mtime +14 -delete
+# Снимок метрик за 14 дней рядом с копией базы: удобно сравнивать недели между собой.
+node /opt/tri-kluba/app/server/admin.mjs 14 --json > "$DEST/metrics-$(date +%F).json" || echo "Снимок метрик не сохранён"
+find "$DEST" -name 'metrics-*.json' -mtime +90 -delete
 if [ -n "${RESERVE_SSH:-}" ]; then
   scp -q -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$f.gz" "$RESERVE_SSH/" && echo "Копия отправлена на резервный сервер"
 fi

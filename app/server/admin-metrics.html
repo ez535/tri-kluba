@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Триквиз — метрики</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --surface-0: #f4f4f2; --surface-1: #ffffff; --border: #e2e2de;
+  --text-primary: #191919; --text-secondary: #666666;
+  --series-1: #257de0; --grid: #ececea;
+}
+@media (prefers-color-scheme: dark) {
+  .viz-root {
+    color-scheme: dark;
+    --surface-0: #111111; --surface-1: #191919; --border: #2c2c2c;
+    --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --series-1: #338ced; --grid: #262626;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+.viz-root { background: var(--surface-0); color: var(--text-primary); min-height: 100vh; padding: 20px; }
+main { max-width: 1100px; margin: 0 auto; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+h2 { font-size: 16px; margin: 0 0 10px; }
+.sub { color: var(--text-secondary); margin: 0 0 14px; font-size: 13px; }
+.bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 14px 0 18px; }
+input, select, button { font: inherit; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface-1); color: var(--text-primary); }
+button { cursor: pointer; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; }
+.tile small { color: var(--text-secondary); display: block; }
+.tile b { font-size: 24px; font-variant-numeric: tabular-nums; }
+.tablewrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { padding: 6px 8px; border-bottom: 1px solid var(--grid); text-align: right; white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--text-secondary); font-weight: 600; font-size: 12px; }
+tr.total td { font-weight: 700; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+.seg { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.seg button[aria-pressed="true"] { border-color: var(--text-primary); font-weight: 600; }
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; height: 220px; }
+.chart .axis { fill: var(--text-secondary); font-size: 11px; }
+.chart .gridline { stroke: var(--grid); stroke-width: 1; }
+.chart .mark { fill: var(--series-1); }
+.chart .hit { fill: transparent; }
+.chart .hit:hover + .mark, .chart .mark.on { opacity: .75; }
+.tip { position: absolute; pointer-events: none; background: var(--surface-1); color: var(--text-primary);
+  border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.12); }
+.err { color: #c0392b; }
+details summary { cursor: pointer; color: var(--text-secondary); margin-top: 10px; }
+</style>
+</head>
+<body class="viz-root">
+<main>
+  <h1>Триквиз — закрытые метрики</h1>
+  <p class="sub">Данные из серверной SQLite через /metrics. Токен хранится только в этой вкладке (sessionStorage) и уходит в заголовке Authorization.</p>
+  <form class="bar" id="f">
+    <label>Токен <input id="token" type="password" autocomplete="off" size="28"></label>
+    <label>Период <select id="days">
+      <option value="7">7 дней</option><option value="14" selected>14 дней</option>
+      <option value="30">30 дней</option><option value="90">90 дней</option></select></label>
+    <button>Показать</button>
+    <span id="status" class="sub" aria-live="polite"></span>
+  </form>
+  <div id="out"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pct = x => x == null ? '—' : Math.round(x * 100) + '%';
+const ret = r => r && r.eligible ? `${pct(r.rate)} <small class="sub">(${r.returned}/${r.eligible})</small>` : '—';
+let data = null, metric = 'landings';
+const METRICS = { landings: 'Переходы', new_users: 'Новые', sessions: 'Сессии', training: 'Тренировки', matches: 'Матчи' };
+
+$('token').value = sessionStorage.getItem('tk-admin-token') || '';
+$('f').onsubmit = e => { e.preventDefault(); load(); };
+if ($('token').value) load();
+
+async function load() {
+  const token = $('token').value.trim();
+  if (!token) { $('status').textContent = 'Введите ADMIN_TOKEN'; return; }
+  sessionStorage.setItem('tk-admin-token', token);
+  $('status').textContent = 'Загружаем…';
+  try {
+    const r = await fetch(`/metrics?days=${encodeURIComponent($('days').value)}`, { headers: { authorization: `Bearer ${token}` }, cache: 'no-store' });
+    if (!r.ok) { $('status').innerHTML = '<span class="err">Неверный токен или метрики выключены</span>'; return; }
+    data = await r.json();
+    $('status').textContent = `Обновлено ${new Date().toLocaleTimeString('ru-RU')}`;
+    render();
+  } catch { $('status').innerHTML = '<span class="err">Нет связи с сервером</span>'; }
+}
+
+function tiles(m) {
+  const a = m.acquisition, t = a.total;
+  const items = [
+    ['Игроков с именем', m.users.total], ['Новые с именем', m.users.new], ['Новые посетители', t.users],
+    ['Переходы по ссылкам', t.visits], ['D1', pct(t.d1.rate)], ['D7', pct(t.d7.rate)],
+    ['Тренировки', m.training.games], ['Онлайн-матчи', m.matches.completed],
+  ];
+  if (m.online) items.push(['Сейчас онлайн', m.online.players]);
+  return `<div class="tiles">${items.map(([l, v]) => `<div class="tile"><small>${esc(l)}</small><b>${esc(v)}</b></div>`).join('')}</div>`;
+}
+
+function funnel(t) {
+  const f = t.funnel;
+  const rows = [['Новые пользователи', t.users, ''], ['Начали тренировку', t.training_started, pct(f.start_rate)],
+    ['Закончили первую', t.training_completed, pct(f.complete_rate)], ['Сыграли повторно', t.training_replayed, pct(f.replay_rate)]];
+  return `<div class="card"><h2>Воронка (когорта новых за период)</h2><table><thead><tr><th>Этап</th><th>Людей</th><th>Переход с прошлого этапа</th></tr></thead>
+    <tbody>${rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2] || '—'}</td></tr>`).join('')}</tbody></table>
+    <p class="sub">Последний переход показывает, цепляет ли сама игра.</p></div>`;
+}
+
+function sources(a) {
+  const row = (s, cls = '') => `<tr class="${cls}"><td>${esc(s.ref)}</td><td>${s.visits}</td><td>${s.users}</td><td>${s.training_started}</td>
+    <td>${s.training_completed}</td><td>${s.training_replayed}</td><td>${s.match_players}</td><td>${s.invited}</td>
+    <td>${ret(s.d1)}</td><td>${ret(s.d3)}</td><td>${ret(s.d7)}</td></tr>`;
+  return `<div class="card"><h2>Рекламные источники</h2>
+    <p class="sub">Источник — первый ref пользователя. Переходы — открытия ссылки за период; остальное — по когорте новых пользователей.</p>
+    <div class="tablewrap"><table><thead><tr><th>Источник</th><th>Переходы</th><th>Новые</th><th>Начали</th><th>Закончили</th>
+    <th>Повторили</th><th>Онлайн-матч</th><th>Привели друзей</th><th>D1</th><th>D3</th><th>D7</th></tr></thead>
+    <tbody>${a.sources.map(s => row(s)).join('') || '<tr><td colspan="11">Пока нет данных</td></tr>'}${row({ ref: 'Всего', ...a.total }, 'total')}</tbody></table></div></div>`;
+}
+
+function groups(a) {
+  const g = a.groups; if (!g.control) return '';
+  const lines = [['Пользователей', x => x.users], ['D1', x => pct(x.d1.rate)], ['D7', x => pct(x.d7.rate)],
+    ['Тренировок на человека', x => x.avg_trainings], ['Сыграли повторно', x => pct(x.funnel.replay_of_users)],
+    ['Онлайн-матчей на человека', x => x.avg_matches], ['Привели друзей', x => x.invited],
+    ['Получили награду', x => x.rewarded], ['Потратили валюту', x => pct(x.spent_share)], ['Средний баланс', x => x.avg_balance],
+    ['Получили награду и вернулись', x => pct(x.rewarded_returned_share)]];
+  return `<div class="card"><h2>Эксперимент: импульсы</h2>
+    <p class="sub">Группа постоянна для каждого игрока. Валюта нужна, если в тестовой группе растут повторные игры, возвраты, матчи и приглашения, а не только входы.</p>
+    <table><thead><tr><th>Показатель</th><th>Контроль (без валюты)</th><th>Тест (импульсы)</th></tr></thead>
+    <tbody>${lines.map(([l, f]) => `<tr><td>${l}</td><td>${f(g.control)}</td><td>${f(g.impulses)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+
+function invitesAndWallet(a) {
+  const i = a.invites, w = a.wallet;
+  return `<div class="grid2"><div class="card"><h2>Приглашения</h2><table><tbody>
+      <tr><td>Перешли по приглашению</td><td>${i.invites}</td></tr><tr><td>Сыграли первую игру</td><td>${i.played}</td></tr>
+      <tr><td>Дошли до второй</td><td>${i.second_stage}</td></tr></tbody></table>
+      ${i.top.length ? `<details><summary>Кто привёл больше друзей</summary><table><tbody>${i.top.map(p =>
+        `<tr><td>${esc(p.name)}</td><td>${p.played} из ${p.invites}</td></tr>`).join('')}</tbody></table></details>` : ''}</div>
+    <div class="card"><h2>Импульсы</h2><table><tbody>
+      <tr><td>Начислено за период</td><td>${w.granted}</td></tr><tr><td>Потрачено за период</td><td>${w.spent}</td></tr>
+      <tr><td>На балансах сейчас</td><td>${w.balance}</td></tr><tr><td>Кошельков</td><td>${w.wallets}</td></tr>
+      ${Object.entries(w.by_reason).map(([k, v]) => `<tr><td><small class="sub">${esc(k)}</small></td><td>${v}</td></tr>`).join('')}
+    </tbody></table></div></div>`;
+}
+
+function chart(daily) {
+  const W = 1000, H = 220, L = 36, B = 22, T = 10;
+  const vals = daily.map(d => d[metric] || 0), max = Math.max(1, ...vals);
+  const step = Math.pow(10, Math.floor(Math.log10(max))), top = Math.ceil(max / step) * step;
+  const y = v => T + (H - T - B) * (1 - v / top), slot = (W - L) / daily.length, bw = Math.max(2, Math.min(28, slot - 2));
+  const ticks = [0, top / 2, top];
+  const label = Math.ceil(daily.length / 10);
+  let svg = ticks.map(t => `<line class="gridline" x1="${L}" x2="${W}" y1="${y(t)}" y2="${y(t)}"/><text class="axis" x="${L - 6}" y="${y(t) + 4}" text-anchor="end">${Math.round(t)}</text>`).join('');
+  daily.forEach((d, i) => {
+    const x = L + i * slot + (slot - bw) / 2, h = Math.max(0, y(0) - y(vals[i])), r = Math.min(4, bw / 2, h);
+    // Скруглён только верх столбика, низ стоит на базовой линии.
+    const path = h ? `M${x},${y(0)}V${y(0) - h + r}Q${x},${y(0) - h} ${x + r},${y(0) - h}H${x + bw - r}Q${x + bw},${y(0) - h} ${x + bw},${y(0) - h + r}V${y(0)}Z` : '';
+    svg += `<rect class="hit" data-i="${i}" x="${L + i * slot}" y="${T}" width="${slot}" height="${H - T - B}"/>`;
+    svg += path ? `<path class="mark" d="${path}"/>` : '<g class="mark"></g>';
+    if (i % label === 0) svg += `<text class="axis" x="${x + bw / 2}" y="${H - 6}" text-anchor="middle">${d.day.slice(5)}</text>`;
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(METRICS[metric])} по дням">${svg}</svg><div class="tip" id="tip" hidden></div>`;
+}
+
+function daily(m) {
+  return `<div class="card"><h2>По дням (UTC)</h2>
+    <div class="seg" role="group" aria-label="Показатель">${Object.entries(METRICS).map(([k, l]) =>
+      `<button type="button" data-m="${k}" aria-pressed="${k === metric}">${l}</button>`).join('')}</div>
+    <div class="chart" id="chart">${chart(m.daily)}</div>
+    <details><summary>Таблица</summary><div class="tablewrap"><table><thead><tr><th>День</th>${Object.values(METRICS).map(l => `<th>${l}</th>`).join('')}</tr></thead>
+    <tbody>${m.daily.map(d => `<tr><td>${d.day}</td>${Object.keys(METRICS).map(k => `<td>${d[k] || 0}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details></div>`;
+}
+
+function bindChart() {
+  const box = $('chart'), tip = $('tip');
+  box.querySelectorAll('.hit').forEach(h => {
+    h.onmouseenter = () => {
+      const d = data.daily[+h.dataset.i];
+      tip.hidden = false;
+      tip.innerHTML = `<b>${esc(d.day)}</b><br>${esc(METRICS[metric])}: ${d[metric] || 0}`;
+    };
+    h.onmousemove = e => {
+      const r = box.getBoundingClientRect();
+      tip.style.left = Math.min(r.width - 140, e.clientX - r.left + 12) + 'px';
+      tip.style.top = Math.max(0, e.clientY - r.top - 40) + 'px';
+    };
+    h.onmouseleave = () => { tip.hidden = true; };
+  });
+}
+
+function render() {
+  const m = data, a = m.acquisition;
+  $('out').innerHTML = tiles(m) + funnel(a.total) + sources(a) + daily(m) + groups(a) + invitesAndWallet(a);
+  bindChart();
+  document.querySelectorAll('[data-m]').forEach(b => b.onclick = () => {
+    metric = b.dataset.m;
+    document.querySelectorAll('[data-m]').forEach(x => x.setAttribute('aria-pressed', x.dataset.m === metric));
+    $('chart').innerHTML = chart(m.daily); bindChart();
+  });
+}
+</script>
+</body>
+</html>

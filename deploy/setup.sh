@@ -54,6 +54,10 @@ APP_SHORT_NAME=
 RESERVE_SSH=
 # Автообновление из GitHub: 1 — включено, 0 — выключено
 AUTO_UPDATE=1
+# Закрытые метрики: /metrics и дашборд /admin/metrics (секрет, никому не показывать):
+ADMIN_TOKEN=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+# Импульсы: off — выключены, ab — у половины игроков (A/B-тест), on — у всех
+WALLET_MODE=off
 EOF
 fi
 chmod 600 "$ENV_FILE"

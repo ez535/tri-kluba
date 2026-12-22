@@ -1,0 +1,22 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@800&family=Golos+Text:wght@800;900&family=Onest:wght@800&family=Wix+Madefor+Display:wght@800&family=Geologica:wght@800&family=Sofia+Sans:wght@800&family=Mulish:wght@900&display=block" rel="stylesheet">
+<style>
+body{margin:0;background:#101d30;color:#fff5dc;width:1400px;padding:6px}
+.orig{width:1400px;height:150px;overflow:hidden;position:relative;margin-bottom:4px}
+.orig img{position:absolute;left:-300px;top:-880px;width:4320px;height:5400px}
+.orig2{width:1400px;height:150px;overflow:hidden;position:relative;margin-bottom:4px}
+.orig2 img{position:absolute;left:-360px;top:-3560px;width:4320px;height:5400px}
+.row{display:flex;align-items:center;gap:14px;border-bottom:1px solid #234;padding:2px 0;white-space:nowrap}
+.lbl{width:150px;font:12px monospace;color:#9ab;flex:none}
+.h{font-size:100px;line-height:1.05}
+.nm{font-size:78px;line-height:1.05;color:#132E29;background:#FFF5DC;padding:0 8px}
+</style></head><body>
+<div class="orig"><img src="../trikviz-ad-portrait.png"></div>
+<div class="orig2"><img src="../trikviz-ad-portrait.png"></div>
+<script>
+const fonts=['Manrope:800','Golos Text:800','Golos Text:900','Onest:800','Wix Madefor Display:800','Geologica:800','Sofia Sans:800','Mulish:900'];
+for(const f of fonts){const [name,w]=f.split(':');const d=document.createElement('div');d.className='row';
+ const st='font-family:\''+name+'\';font-weight:'+(w||'800');
+ d.innerHTML='<span class="lbl">'+f+'</span><span class="h" style="'+st+'">Кто играл за</span><span class="nm" style="'+st+'">Мадрид</span>';
+ document.body.appendChild(d);}
+</script></body></html>
