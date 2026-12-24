@@ -24,7 +24,7 @@ const ENV = {
   // Закрытый /metrics и /admin/metrics: без токена оба отвечают 404.
   adminToken: process.env.ADMIN_TOKEN || '',
   // Импульсы: off — выключены, ab — только у тестовой половины игроков, on — у всех.
-  walletMode: process.env.WALLET_MODE || 'off',
+  walletMode: process.env.WALLET_MODE || 'on',
   // Часовой пояс календарного дня для D1/D7 и дневных лимитов (по умолчанию Москва, UTC+3).
   tzOffsetMin: process.env.METRICS_TZ_OFFSET_MIN && Number.isFinite(+process.env.METRICS_TZ_OFFSET_MIN)
     ? +process.env.METRICS_TZ_OFFSET_MIN : 180,
