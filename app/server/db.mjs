@@ -81,6 +81,19 @@ export function openDb(file) {
       invitee TEXT PRIMARY KEY, inviter TEXT NOT NULL, created INTEGER NOT NULL,
       first_game INTEGER, second_stage INTEGER);
     CREATE INDEX IF NOT EXISTS invites_inviter ON invites(inviter, created);
+    -- Ежедневный вход: серия календарных дней и неиспользованные награды «подсказка на выбор» (за 14 дней подряд).
+    CREATE TABLE IF NOT EXISTS daily_logins (
+      uid TEXT PRIMARY KEY, last_day INTEGER NOT NULL, streak INTEGER NOT NULL,
+      choices INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL);
+    -- Подсказки: остатки каждого вида и время восстановления бесплатных (через 24 часа после траты на тяжёлом).
+    CREATE TABLE IF NOT EXISTS user_hints (
+      uid TEXT PRIMARY KEY, letter INTEGER NOT NULL DEFAULT 1, nat INTEGER NOT NULL DEFAULT 1,
+      swap INTEGER NOT NULL DEFAULT 1, time INTEGER NOT NULL DEFAULT 1,
+      restore_at INTEGER, updated INTEGER NOT NULL);
+    -- Одна и та же подсказка в одном раунде не списывается дважды.
+    CREATE TABLE IF NOT EXISTS hint_uses (
+      uid TEXT NOT NULL, reference TEXT NOT NULL, kind TEXT NOT NULL, level TEXT NOT NULL, created INTEGER NOT NULL,
+      PRIMARY KEY (uid, reference));
   `);
   db.exec('BEGIN IMMEDIATE');
   try {

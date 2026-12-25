@@ -34,6 +34,7 @@ const S = {
   waiting: false, queueBusy: false, roomBusy: false, roomCode: '', screen: 'home',
   board: null, boardKind: 'all', boardBusy: false, boardErr: '', rooms: null, roomsBusy: false, roomsErr: '',
   titleDraft: { code: '', text: '' }, homeArmed: false,
+  wallet: null, hints: null, hintsOffset: 0, daily: null, welcome: 0, hintErr: '',
   wantRoom: new URLSearchParams(location.search).get('room') || store.get('room'),
 };
 const now = () => Date.now() + S.offset;
@@ -95,20 +96,33 @@ function banner(text) { const b = $('banner'); b.hidden = !text; b.textContent =
 async function onHello(m) {
   const firstHello = !S.hello;
   S.hello = m; S.uid = m.uid; S.profile = m.profile || null; S.wallet = m.wallet || null; S.ready = true;
+  S.welcome = m.welcome || 0; S.daily = m.daily || null;
+  if (m.hints) setHints(m.hints);
   resetActivity();
   reportLanding(m.startParam);
   flushTraining();
   if (!tgData || m.telegram) store.set('uid', m.uid);
   if (m.name) { S.name = m.name; store.set('name', m.name); }
-  else if (S.name) { const r = await send('name', { name: S.name }); if (r.error) S.name = ''; }
+  else if (S.name) { const r = await send('name', { name: S.name }); if (!r.error) onAccount(r); else S.name = ''; }
   banner('');
   if (firstHello && !fromTraining && m.startParam && !START_VISIT.test(m.startParam)) S.wantRoom = m.startParam;
   if (S.wantRoom && S.name) await join(S.wantRoom, true);
   else render();
 }
+// Ответы сервера с балансом и подсказками (профиль, имя, покупки) обновляют счётчик в углу.
+function setHints(h) {
+  S.hints = h;
+  if (h && h.now) S.hintsOffset = h.now - Date.now();
+}
+function onAccount(r) {
+  if (!r) return;
+  if (r.hints) setHints(r.hints);
+  if ('wallet' in r) S.wallet = r.wallet || null;
+}
 function onRoom(room) {
   const prev = S.room;
   S.offset = room.serverNow - Date.now();
+  if ('wallet' in room) S.wallet = room.wallet || null;
   S.room = room; S.wantRoom = room.code; S.waiting = false; S.screen = 'home'; S.joinErr = ''; S.roomCode = '';
   store.set('room', room.code);
   // новый раунд или этап — чистим ввод и подсказки
@@ -182,8 +196,8 @@ let shown = [];   // [[ключ, html]]
 function paint(regs, after) {
   if (typeof regs === 'string') regs = [['main', regs]];
   regs = regs.filter(([, h]) => h);
-  // Выход в главное меню виден на любом экране, кроме самого меню, и остаётся при прокрутке.
-  if (S.room || S.screen !== 'home') regs = [['menu', menuHTML()], ...regs];
+  // Верхняя полоса: выход в главное меню (на любом экране, кроме меню) и счётчик импульсов справа.
+  regs = [['menu', topbarHTML()], ...regs];
   const sameLayout = regs.length === shown.length && regs.every(([k], i) => shown[i][0] === k);
   if (!sameLayout) {
     app.innerHTML = regs.map(([k, h]) => `<div data-r="${k}">${h}</div>`).join('');
@@ -197,8 +211,16 @@ function paint(regs, after) {
   tick();
 }
 let homeArmTimer = null;
-function menuHTML() {
-  return `<div class="homenav"><button class="homebtn${S.homeArmed ? ' armed' : ''}" id="homeBtn" aria-label="Выйти в главное меню">${S.homeArmed ? 'Выйти из матча?' : '← Главная'}</button></div>`;
+// Количество импульсов видно в правом верхнем углу всегда, даже когда их ноль.
+function walletBadge() {
+  if (!S.wallet) return '';
+  return `<span class="pulse" title="Импульсы" aria-label="Импульсы: ${S.wallet.balance}"><i aria-hidden="true">⚡</i><b>${S.wallet.balance}</b></span>`;
+}
+function topbarHTML() {
+  const back = S.room || S.screen !== 'home';
+  return `<div class="topbar">${back
+    ? `<button class="homebtn${S.homeArmed ? ' armed' : ''}" id="homeBtn" aria-label="Выйти в главное меню">${S.homeArmed ? 'Выйти из матча?' : '← Главная'}</button>`
+    : '<span></span>'}${walletBadge()}</div>`;
 }
 async function goHome() {
   if (!S.room) return openScreen('home');
@@ -244,6 +266,7 @@ function renderName() {
       const r = await send('name', { name: $('nm').value });
       if (r.error) { $('err').textContent = r.error; return; }
       S.name = r.name; store.set('name', r.name);
+      onAccount(r);
       if (S.wantRoom) await join(S.wantRoom, false); else render();
     };
     $('nm').focus();
@@ -252,13 +275,45 @@ function renderName() {
 async function refreshProfile() {
   const r = await send('profile');
   if (r.profile) S.profile = r.profile;
-  if (r.ok) S.wallet = r.wallet || null;
+  if (r.ok) onAccount(r);
   if (S.screen === 'profile' && !S.room) render();
 }
 const monthName = period => {
   const [y, m] = String(period || '').split('-').map(Number);
   return y && m ? new Date(Date.UTC(y, m - 1, 15)).toLocaleString('ru-RU', { month: 'long', timeZone: 'UTC' }) : '';
 };
+const HINT_NAMES = [['letter', 'Первая буква'], ['nat', 'Национальность'], ['swap', 'Замена клуба'], ['time', '+30 секунд']];
+const HINT_PRICES = { letter: 5, nat: 10, swap: 10, time: 20 };
+// Обратный отсчёт до восстановления подсказок: ЧЧ:ММ:СС по серверному времени.
+function fmtLeft(ms) {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+function clockHTML(at) {
+  if (!at) return '';
+  const left = at - (Date.now() + S.hintsOffset);
+  return `<span class="hint-clock" data-until="${at}">${fmtLeft(left)}</span>`;
+}
+function hintChoiceHTML(choices) {
+  if (!choices) return '';
+  return `<div class="hint-choice"><p><b>Награда за ${choices > 1 ? `${choices} награды` : '14 дней подряд'}:</b> выберите любую подсказку.</p>
+    <div class="hint-choice-btns">${HINT_NAMES.map(([k, t]) => `<button class="chip" data-choose-hint="${k}">${t}</button>`).join('')}</div>
+    <p class="err" id="hintErr" aria-live="polite">${esc(S.hintErr)}</p></div>`;
+}
+function hintsSection() {
+  const h = S.hints;
+  if (!h) return '';
+  const rows = HINT_NAMES.map(([k, t]) => `<tr><th scope="row">${t}</th><td>${h[k]}</td></tr>`).join('');
+  const timer = h.restoreAt
+    ? `<p class="sub">Восстановление подсказок на тяжёлом уровне: через <b>${clockHTML(h.restoreAt)}</b></p>` : '';
+  return `<section><h2>Подсказки · ${h.total}</h2>
+    <div class="tablewrap"><table class="season" aria-label="Подсказки"><tbody>${rows}</tbody></table></div>
+    ${timer}
+    <p class="sub">На лёгком и среднем уровне подсказки доступны всегда. На тяжёлом они расходуются и восстанавливаются через 24 часа после траты — или их можно докупить в магазине подсказок.</p>
+    <a class="btn ghost wide home-link" href="${esc(trainingHref)}">Магазин подсказок и тренировка с ботом</a>
+    ${hintChoiceHTML(h.choices)}</section>`;
+}
 function renderProfile() {
   const p = S.profile || {};
   const stats = (title, values, note) => `<section><h2>${title}</h2><div class="tablewrap"><table class="season" aria-label="${title}"><tbody>
@@ -267,7 +322,17 @@ function renderProfile() {
   paint(`<h1>Мой профиль</h1><h2>${esc(S.name)}</h2>
     ${stats('Онлайн-матчи', [p.games, p.wins, p.draws, p.losses], 'Игры со случайным соперником. Очки и место в рейтинге — в разделе «Рейтинг», игры в комнатах друзей — в таблице группы.')}
     ${stats('Тренировки с ботом', [p.trainingGames, p.trainingWins, p.trainingDraws, p.trainingLosses], 'Звание, очки и достижения — в разделе «Тренировка с ботом».')}
-    ${S.wallet ? `<section><h2>Импульсы · ${S.wallet.balance}</h2><p class="sub">Начисляются за первую тренировку, победы над ботом, достижения и друзей, которые пришли по вашей ссылке и сыграли.</p></section>` : ''}`);
+    ${hintsSection()}
+    ${S.wallet ? `<section><h2>Импульсы · ${S.wallet.balance}</h2><p class="sub">Начисляются за ежедневный вход, первую тренировку, победы над ботом, достижения и друзей, которые пришли по вашей ссылке и сыграли.</p></section>` : ''}`, () => {
+    app.querySelectorAll('[data-choose-hint]').forEach(b => b.onclick = () => chooseHint(b.dataset.chooseHint));
+  });
+}
+async function chooseHint(kind) {
+  S.hintErr = '';
+  const r = await send('hint_choose', { kind });
+  if (r.error) { S.hintErr = r.error; if (S.screen === 'profile') render(); return; }
+  onAccount(r);
+  if (S.screen === 'profile') render();
 }
 // Ссылка-приглашение: в ней отдельный код, а не ваш идентификатор. Награда — только когда друг сыграет.
 async function inviteFriend() {
@@ -345,8 +410,17 @@ async function loadRooms() {
   if (r.rooms) S.rooms = r.rooms; else S.roomsErr = r.error || 'Не удалось загрузить комнаты';
   if (S.screen === 'rooms') render();
 }
+function rewardNotice() {
+  const parts = [];
+  if (S.welcome) parts.push(`Приветственный бонус: +${S.welcome} импульсов`);
+  if (S.daily?.granted) parts.push(`Ежедневный вход, день ${S.daily.day}: +${S.daily.amount} импульсов`);
+  if (S.hints?.choices > 0) parts.push('Вы получили подсказку на выбор за 14 дней подряд — выберите её в профиле');
+  if (!parts.length) return '';
+  return `<p class="gift-note" role="status">${parts.map(esc).join(' · ')}</p>`;
+}
 function renderHome() {
   paint(`${hero()}
+    ${rewardNotice()}
     <p class="hello"><span>Вы играете как <b>${esc(S.name)}</b>${S.wallet ? ` · импульсы: <b>${S.wallet.balance}</b>` : ''}</span>${S.hello.telegram ? '' : '<button class="sup-link" id="rename">изменить</button>'}</p>
     <section class="stack" style="margin-top:18px">
       <button class="btn wide" id="queueOpen" ${!S.ready ? 'disabled' : ''}>Случайный соперник</button>
@@ -429,8 +503,13 @@ function inviteLink(code) {
   return h.bot && h.app ? `https://t.me/${h.bot}/${h.app}?startapp=${code}` : `${location.origin}/?room=${code}`;
 }
 function peopleList(r) {
-  return `<ul class="people">${r.players.map(p => `<li class="${p.uid === r.me ? 'me' : ''}${p.online ? '' : ' off'}"><span class="dot"></span>${esc(p.name)}${p.uid === r.me ? ' (вы)' : ''}
-    <span class="tag">${p.uid === r.hostUid ? 'создатель' : p.online ? '' : 'не в сети'}</span></li>`).join('')}</ul>`;
+  return `<ul class="people">${r.players.map(p => {
+    const bal = r.balances && p.uid in r.balances ? r.balances[p.uid] : null;
+    const short = r.settings.bet && p.online && (bal ?? 0) < r.bet.cost;
+    return `<li class="${p.uid === r.me ? 'me' : ''}${p.online ? '' : ' off'}"><span class="dot"></span>${esc(p.name)}${p.uid === r.me ? ' (вы)' : ''}
+      ${bal != null ? `<span class="tag bal${short ? ' short' : ''}">⚡ ${bal}${short ? ' · не хватает на ставку' : ''}</span>` : ''}
+      <span class="tag">${p.uid === r.hostUid ? 'создатель' : p.online ? '' : 'не в сети'}</span></li>`;
+  }).join('')}</ul>`;
 }
 function groupTable(title, rows, empty) {
   const head = '<thead><tr><th>Игрок</th><th>Очков</th><th>Матчей</th><th>Побед</th><th>Лучший</th></tr></thead>';
@@ -449,10 +528,26 @@ function groupTables(r) {
 function renderLobby() {
   const r = S.room, host = r.hostUid === r.me, n = r.players.filter(p => p.online).length;
   const seg = (k, opts) => `<div class="seg" role="group">${opts.map(([v, t]) => `<button data-k="${k}" data-v="${v}" aria-pressed="${String(r.settings[k]) === String(v)}" ${host ? '' : 'disabled'}>${t}</button>`).join('')}</div>`;
+  const betOn = !!r.settings.bet, cost = r.bet?.cost ?? 5;
+  const bal = r.balances || {};
+  const myBal = S.wallet ? S.wallet.balance : null;
+  const shortMine = betOn && r.me in bal && (bal[r.me] ?? 0) < cost;
+  const eligible = r.players.filter(p => p.online && (bal[p.uid] ?? -1) >= cost).length;
+  const betSetting = `<div class="setting"><span>Игра на импульсы · ставка ${cost}</span>
+      ${host && S.wallet ? seg('bet', [[false, 'Без ставки'], [true, `На ${cost} импульсов`]]) : `<p class="sub"><b>${betOn ? `Игра на ${cost} импульсов` : 'Без ставки'}</b> — переключает создатель комнаты.</p>`}
+      <p class="sub">Ставка всегда ${cost} импульсов с каждого участника. Победитель забирает весь банк; при ничьей победители делят его поровну, нечётное округляется вверх. Кому не хватает импульсов, тот смотрит матч как зритель.</p></div>`;
+  const betNote = betOn && shortMine
+    ? `<p class="notice">Для ставки не хватает импульсов: у вас ${myBal ?? 0} из ${cost}. Вы можете смотреть матч или добрать импульсы в тренировке с ботом.</p>
+       <a class="btn ghost wide home-link" href="${esc(trainingHref)}">Добрать импульсы в тренировке с ботом</a>` : '';
+  const startLabel = n < 2 ? 'Ждём хотя бы одного друга'
+    : betOn ? (eligible < 2 ? `Нужны хотя бы двое с ${cost} импульсами (сейчас ${eligible})` : `Начать матч · банк ${cost * eligible} импульсов`)
+      : 'Начать матч';
+  const startDisabled = n < 2 || (betOn && host && eligible < 2);
   paint(`${nav(r.title || 'Комната')}
     <div class="roomcode"><div><small>Код комнаты</small><b>${esc(r.code)}</b></div><button class="btn" id="inv">Пригласить</button></div>
     <p class="msg soft" id="invmsg" aria-live="polite"></p>
     <h2>Игроки · ${n} из 8</h2>${peopleList(r)}
+    ${betNote}
     <section><h2>Настройки</h2>
       ${host ? `<div class="setting"><span>Название группы</span>
         <form id="tf" class="row"><label for="tname" class="sr">Название группы</label>
@@ -462,9 +557,10 @@ function renderLobby() {
       : `<p class="sub">Группа: ${esc(r.title || 'без названия')}. Название меняет создатель комнаты в лобби.</p>`}
       <div class="setting"><span>Сложность</span>${seg('level', Object.entries(LEVELS))}</div>
       <div class="setting"><span>Время на ответ в раундах с клубами</span>${seg('answerTime', [[15, '15 с'], [30, '30 с'], [45, '45 с'], [60, '60 с']])}</div>
+      ${betSetting}
       <p class="sub">В финальном раунде — ${r.settings.finalTime} секунд на каждый этап.${host ? '' : ' Настройки меняет создатель комнаты.'}</p>
     </section>
-    ${host ? `<button class="btn wide" id="start" ${n < 2 ? 'disabled' : ''}>${n < 2 ? 'Ждём хотя бы одного друга' : 'Начать матч'}</button>` : '<p class="wait">Ждём, пока создатель комнаты начнёт матч</p>'}
+    ${host ? `<button class="btn wide" id="start" ${startDisabled ? 'disabled' : ''}>${startLabel}</button>` : '<p class="wait">Ждём, пока создатель комнаты начнёт матч</p>'}
     <p class="err" id="err" aria-live="polite"></p>
     ${groupTables(r)}`, () => {
         $('tname') && ($('tname').oninput = e => { S.titleDraft = { code: r.code, text: e.target.value }; });
@@ -481,7 +577,10 @@ function renderLobby() {
       try { await navigator.clipboard.writeText(`${text}: ${url}`); $('invmsg').textContent = 'Ссылка скопирована — отправьте её друзьям.'; }
       catch { $('invmsg').textContent = url; }
     };
-    app.querySelectorAll('.seg button').forEach(b => b.onclick = () => send('settings', { settings: { [b.dataset.k]: b.dataset.v } }));
+    app.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
+      const v = b.dataset.k === 'bet' ? b.dataset.v === 'true' : b.dataset.v;
+      send('settings', { settings: { [b.dataset.k]: v } });
+    });
     $('start') && ($('start').onclick = async () => { const x = await send('start'); if (x.error) $('err').textContent = x.error; });
   });
 }
@@ -583,17 +682,37 @@ function renderFinal() {
   });
 }
 function renderSpectator() {
-  const r = S.room;
-  paint(`${nav(`Комната ${r.code}`)}<div class="mine">Матч уже идёт. Вы сыграете в следующем.<small>${r.phase === 'round' ? `Раунд ${r.round.n} из ${r.round.total}` : `Финальный раунд, этап ${r.final.stage}`}</small></div>
+  const r = S.room, me = r.players.find(p => p.uid === r.me);
+  const betNote = me?.spectatorBet
+    ? `Вы смотрите матч: для ставки нужно ${r.bet?.cost ?? 5} импульсов, а у вас их не хватило.`
+    : 'Матч уже идёт. Вы сыграете в следующем.';
+  paint(`${nav(`Комната ${r.code}`)}<div class="mine">${betNote}<small>${r.phase === 'round' ? `Раунд ${r.round.n} из ${r.round.total}` : `Финальный раунд, этап ${r.final.stage}`}</small></div>
+    ${me?.spectatorBet ? `<a class="btn ghost wide home-link" style="margin-top:10px" href="${esc(trainingHref)}">Добрать импульсы в тренировке с ботом</a>` : ''}
     ${statusChips(r, 'сделал ход')}<h2>Игроки</h2>${peopleList(r)}`);
+}
+function betResultsHTML(r, R) {
+  const bet = R.bet;
+  if (!bet) return '';
+  const won = bet.payouts && bet.payouts[r.me];
+  const winners = (bet.winners || []).map(uid => R.rows.find(x => x.uid === uid)?.name).filter(Boolean);
+  const sum = winners.length
+    ? `${winners.map(esc).join(', ')} ${winners.length > 1 ? 'делят банк поровну' : 'забирает банк'}: по ${bet.share} импульсов.`
+    : '';
+  return `<p class="gift bet-gift">Игра на импульсы · ставка ${bet.cost} · банк ${bet.pot}${bet.share ? ` · выигрыш по ${bet.share}` : ''}${won ? ` · вам +${won}` : ''}</p>
+    <p class="sub">${sum}${won ? '' : mineBetNote(r, bet)}</p>`;
+}
+function mineBetNote(r, bet) {
+  return (bet.paid || []).includes(r.me) ? 'Ваша ставка не сыграла.' : 'Вы смотрели матч без ставки.';
 }
 function renderResults() {
   const r = S.room, R = r.results, host = r.hostUid === r.me;
   const mine = R.rows.find(x => x.uid === r.me);
+  const bet = R.bet;
   const head = !mine ? 'Матч завершён' : mine.rank === 1 ? (R.rows.filter(x => x.rank === 1).length > 1 ? 'Ничья за первое место' : 'Победа!') : `${mine.rank}-е место`;
   paint(`${nav(`Комната ${r.code}`)}
-    <header class="score"><p>${head}</p>${mine ? `<p class="gift">+${ptsWord(mine.total)} в рейтинг</p>` : ''}</header>
-    <table class="rtab">${R.rows.map(x => `<tr><td class="n">${x.rank}</td><td>${esc(x.name)}${x.uid === r.me ? ' (вы)' : ''}<br><small class="sub">финал: ${x.finalStage ? `этап ${x.finalStage}, +${x.finalPts}` : 'не угадал'}</small></td><td class="t">${x.total}</td></tr>`).join('')}</table>
+    <header class="score"><p>${head}</p>${mine ? `<p class="gift">+${ptsWord(mine.total)} в рейтинг</p>` : ''}${bet ? `<p class="gift bet-gift">${bet.payouts && bet.payouts[r.me] ? `Выигрыш: +${bet.payouts[r.me]} импульсов` : `Ставка ${bet.cost} импульсов · банк ${bet.pot}`}</p>` : ''}</header>
+    ${bet ? betResultsHTML(r, R) : ''}
+    <table class="rtab">${R.rows.map(x => `<tr><td class="n">${x.rank}</td><td>${esc(x.name)}${x.uid === r.me ? ' (вы)' : ''}<br><small class="sub">финал: ${x.finalStage ? `этап ${x.finalStage}, +${x.finalPts}` : 'не угадал'}${bet?.payouts?.[x.uid] ? ` · выигрыш ${bet.payouts[x.uid]} импульсов` : ''}</small></td><td class="t">${x.total}</td></tr>`).join('')}</table>
     <div class="actions">${host ? '<button class="btn wide" id="again">Ещё матч</button><button class="btn ghost wide" id="lobby">В лобби</button>' : '<p class="wait">Ждём, пока создатель начнёт следующий матч</p>'}</div>
     <p class="err" id="err" aria-live="polite"></p>
     <h2>Ответы по раундам</h2>
@@ -609,7 +728,14 @@ function renderResults() {
 }
 
 // ---------- таймер ----------
+function tickClocks() {
+  document.querySelectorAll('[data-until]').forEach(el => {
+    const left = Number(el.dataset.until) - (Date.now() + S.hintsOffset);
+    el.textContent = fmtLeft(left);
+  });
+}
 function tick() {
+  tickClocks();
   const r = S.room, bar = $('bar'), secs = $('secs');
   if (!r || !bar) return;
   const dl = r.phase === 'round' ? r.round.deadline : r.phase === 'final' ? r.final.deadline : 0;

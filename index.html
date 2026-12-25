@@ -98,6 +98,23 @@ button{font:inherit;color:inherit;cursor:pointer;touch-action:manipulation;-webk
 .boosts span{width:100%;font-size:13px;color:var(--muted)}
 .chip{border:1.5px solid var(--ink);background:transparent;border-radius:999px;padding:6px 12px;font-size:14px;font-weight:600}
 .chip:disabled{opacity:.35;cursor:default}
+.buy-chip{border-style:dashed;border-color:var(--gold);background:var(--surface)}
+.hint-timer{font-size:13px;color:var(--muted);font-weight:600}
+.hint-timer b{font-variant-numeric:tabular-nums;color:var(--ink)}
+.pulse-badge{position:fixed;top:calc(10px + env(safe-area-inset-top,0px));right:max(12px,calc((100vw - 520px)/2 + 18px));z-index:30;display:inline-flex;align-items:center;gap:6px;
+  border:1.5px solid var(--ink);background:var(--surface);border-radius:999px;padding:5px 12px 5px 10px;font:700 13px/1 var(--body);color:var(--ink);box-shadow:0 2px 0 var(--ink)}
+.pulse-badge[hidden]{display:none}
+.pulse-badge i{font-style:normal;color:var(--gold);font-size:14px}
+.pulse-badge b{font:800 14px/1 var(--display)}
+body.has-pulse .nav{padding-right:74px}
+body.has-pulse .homenav{padding-right:74px}
+.gift-note{margin:10px 0;padding:9px 12px;border-radius:10px;border:2px solid var(--ink);background:var(--gold);color:var(--on-gold);font-weight:800;font-size:14px}
+.shop{list-style:none;margin:0 0 10px;padding:0;display:grid;gap:8px}
+.shop li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;border:2px solid var(--line);border-radius:12px;background:var(--surface)}
+.shop b{display:block;font:600 14px/1.3 var(--display)}
+.shop small{color:var(--muted);font-size:12px}
+.btn.small{padding:8px 12px;font-size:13px;white-space:nowrap}
+.hint-choice-btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 
 /* финал */
 .retired{margin:16px 0 10px;background:var(--gold);color:var(--on-gold);font-weight:800;padding:10px 14px;border-radius:10px;border:2px solid var(--ink)}
@@ -10917,10 +10934,12 @@ const trainingSync=hostedTraining?(()=>{
       if(m.t==='hello'&&!i){
         clearTimeout(timeout);
         if(m.uid!==uid||(initData&&!m.telegram)){socket.close();return;}
+        applyAccount(m);
         sendNext();
       }else if(m.t==='res'&&current&&m.i===i){
         clearTimeout(timeout);
         if(m.ok!==true&&!(current.event&&m.error)){socket.close();return;}
+        if(m.wallet)applyAccount({wallet:m.wallet});
         set(prefix+current.id,null);memory.delete(current.id);tries=0;
         // Не высылаем очередь одним пакетом: у WS есть ограничение частоты запросов.
         timeout=setTimeout(()=>{if(socket.readyState===WebSocket.OPEN)sendNext();},300);
@@ -10949,27 +10968,92 @@ const trainingSync=hostedTraining?(()=>{
   return sync;
 })():null;
 
+// ---------- импульсы и подсказки (только на серверном маршруте) ----------
+// Цены и названия подсказок совпадают с серверными (growth.mjs).
+const BOOSTS={letter:{name:'Первая буква',price:5},nat:{name:'Национальность',price:10},swap:{name:'Замена клуба',price:10},time:{name:'+30 секунд',price:20}};
+const BOOST_KINDS=Object.keys(BOOSTS);
+const ACCOUNT={wallet:null,hints:null,hintsOffset:0,daily:null,welcome:0,notice:'',ready:false,refreshPending:false};
+const genId=()=>Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(16).padStart(2,'0')).join('');
+function applyAccount(m){
+  if(!m)return;
+  let changed=false;
+  if('wallet' in m){ACCOUNT.wallet=m.wallet||null;ACCOUNT.ready=true;changed=true;}
+  if(m.hints){ACCOUNT.hints=m.hints;ACCOUNT.hintsOffset=(m.hints.now||Date.now())-Date.now();changed=true;}
+  if(m.welcome)ACCOUNT.welcome=m.welcome;
+  if(m.daily)ACCOUNT.daily=m.daily;
+  if(changed)updateAccountBadge();
+}
+let badgeEl=null;
+function updateAccountBadge(){
+  if(!badgeEl){
+    badgeEl=document.createElement('div');badgeEl.id='pulseBadge';badgeEl.className='pulse-badge';badgeEl.hidden=true;
+    badgeEl.setAttribute('role','status');
+    document.body.appendChild(badgeEl);
+  }
+  if(!ACCOUNT.wallet){badgeEl.hidden=true;document.body.classList.remove('has-pulse');return;}
+  badgeEl.hidden=false;document.body.classList.add('has-pulse');
+  badgeEl.innerHTML=`<i aria-hidden="true">⚡</i><b>${ACCOUNT.wallet.balance}</b>`;
+  badgeEl.setAttribute('aria-label',`Импульсы: ${ACCOUNT.wallet.balance}`);
+}
+function accountLine(){
+  const parts=[];
+  if(ACCOUNT.welcome)parts.push(`Приветственный бонус: +${ACCOUNT.welcome} импульсов`);
+  if(ACCOUNT.daily&&ACCOUNT.daily.granted)parts.push(`Ежедневный вход, день ${ACCOUNT.daily.day}: +${ACCOUNT.daily.amount} импульсов`);
+  if(ACCOUNT.notice)parts.push(ACCOUNT.notice);
+  return parts.length?`<p class="gift-note" role="status">${esc(parts.join(' · '))}</p>`:'';
+}
+// Один запрос к серверу по WebSocket: hello → запрос → ответ.
+function wsCall(type,body={}){
+  const uid=trainingSync?.uid;if(!hostedTraining||!uid)return Promise.resolve({error:'Нет связи с сервером'});
+  const initData=trainingSync.initData||null;
+  return new Promise(resolve=>{
+    const ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws`);
+    let step=0,done=false;
+    const finish=r=>{if(done)return;done=true;clearTimeout(timeout);try{ws.close();}catch{}resolve(r);};
+    const timeout=setTimeout(()=>finish({error:'Сервер не ответил'}),8000);
+    ws.onopen=()=>ws.send(JSON.stringify({t:'hello',uid:initData?null:uid,name:'',initData}));
+    ws.onmessage=e=>{
+      let m;try{m=JSON.parse(e.data);}catch{return;}
+      if(m.t==='hello'){
+        if(m.uid!==uid||(initData&&!m.telegram)){finish({error:'Нет соединения с профилем'});return;}
+        applyAccount(m);
+        ws.send(JSON.stringify({t:type,i:++step,...body}));
+      }else if(m.t==='res'&&step>0&&m.i===step){
+        applyAccount(m);
+        finish(m);
+      }
+    };
+    ws.onclose=()=>finish({error:'Нет связи с сервером'});
+  });
+}
+const hintsOn=()=>!!(hostedTraining&&ACCOUNT.wallet&&ACCOUNT.hints);
+function fmtCountdown(ms){
+  const s=Math.max(0,Math.ceil(ms/1000));
+  return `${String(Math.floor(s/3600)).padStart(2,'0')}:${String(Math.floor((s%3600)/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;
+}
+function updateHintClocks(){
+  document.querySelectorAll('[data-until]').forEach(el=>{
+    const left=Number(el.dataset.until)-(Date.now()+ACCOUNT.hintsOffset);
+    el.textContent=fmtCountdown(left);
+    if(left<=0&&ACCOUNT.hints?.restoreAt&&!ACCOUNT.refreshPending){
+      ACCOUNT.refreshPending=true;
+      wsCall('hints').then(r=>{ACCOUNT.refreshPending=false;if(r.hints){applyAccount(r);if(G&&(G.screen==='round'||G.screen==='menu'))render();}});
+    }
+  });
+}
+setInterval(updateHintClocks,500);
+
 // ---------- рейтинг тренировок ----------
 // Очки, звание и достижения считает сервер; здесь только показываем и обновляем после матча.
 let RATING=null,ratingLoading=false;
 function loadRating(){
   const uid=trainingSync?.uid;if(!hostedTraining||!uid||ratingLoading)return;
   ratingLoading=true;
-  const initData=trainingSync.initData||null,ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws`);
-  let i=0;const timeout=setTimeout(()=>{try{ws.close();}catch{}},8000);
-  ws.onopen=()=>ws.send(JSON.stringify({t:'hello',uid:initData?null:uid,name:'',i:++i,initData}));
-  ws.onmessage=e=>{
-    let m;try{m=JSON.parse(e.data);}catch{return;}
-    if(m.t==='hello'){
-      if(m.uid!==uid||(initData&&!m.telegram)){clearTimeout(timeout);ws.close();return;}
-      ws.send(JSON.stringify({t:'profile',i:++i}));
-    }else if(m.t==='res'&&m.profile){
-      clearTimeout(timeout);RATING=m.profile.bot||null;ratingLoading=false;
-      ws.close();
-      if(G&&G.screen==='menu')renderMenu();
-    }
-  };
-  ws.onclose=()=>{clearTimeout(timeout);ratingLoading=false;};
+  wsCall('profile').then(m=>{
+    ratingLoading=false;
+    if(m&&m.profile)RATING=m.profile.bot||null;
+    if(G&&G.screen==='menu')renderMenu();
+  });
 }
 
 // ---------- состояние ----------
@@ -10978,7 +11062,8 @@ const app=document.getElementById('app');
 
 function newGame(level){
   const L=LEVELS[level],allowed=allowedClubs(),tr=pickTriples(level,allowed);if(!tr.length)return;
-  G={level,L,round:0,rounds:tr.map(t=>({triple:t})),used:new Set(),botUsed:new Set(),saved:false,allowed};
+  G={id:genId(),level,L,round:0,rounds:tr.map(t=>({triple:t})),used:new Set(),botUsed:new Set(),saved:false,allowed};
+  ACCOUNT.notice='';
   trainingSync?.event('training_started',{level});
   startRound();
 }
@@ -10986,7 +11071,7 @@ function pickTier(tiers){let r=Math.random(),acc=0;for(let i=0;i<tiers.length;i+
 function startRound(){
   const R=G.rounds[G.round],now=performance.now();
   Object.assign(R,{start:now,deadline:G.L.time?now+G.L.time*1000:Infinity,botAt:now+(4+Math.random()*8)*1000,
-    botDone:false,userDone:false,user:null,userPts:0,msg:'',boostMsg:'',boosts:{},tier:pickTier(G.L.tiers),ended:false,dealt:false,reveal:false});
+    botDone:false,userDone:false,user:null,userPts:0,msg:'',boostMsg:'',boosts:{},boostBusy:false,tier:pickTier(G.L.tiers),ended:false,dealt:false,reveal:false});
   G.screen='round';render();focusInput();runTimer();
 }
 function runTimer(){clearInterval(timer);timer=setInterval(tick,100);}
@@ -10995,7 +11080,7 @@ function tick(){
   if(G.screen==='round'){
     const R=G.rounds[G.round];if(R.ended)return;
     if(!R.botDone&&now>=R.botAt){R.botDone=true;updStatus();}
-    const left=Math.max(0,R.deadline-now);if(G.L.time)updTimer(left,G.L.time*1000+(R.boosts.time?5000:0));
+    const left=Math.max(0,R.deadline-now);if(G.L.time)updTimer(left,G.L.time*1000+(R.boosts.time?30000:0));
     if(left<=0){R.botDone=true;if(!R.userDone){R.userDone=true;R.msg='Время вышло. 0 очков.';R.reveal=true;}endRound();}
     else if(R.userDone&&R.botDone)endRound();
   }else if(G.screen==='final'){
@@ -11053,13 +11138,23 @@ function commitAnswer(ids){
   render();
 }
 
-// ---------- бусты тренировки ----------
-function useBoost(kind){
-  const R=G.rounds[G.round];if(R.userDone||R.ended||R.boosts[kind])return;
+// ---------- подсказки тренировки ----------
+// Лёгкий и средний: подсказка всегда доступна раз в раунд и запас не тратит.
+// Тяжёлый: тратится из запаса; после первой траты бесплатные возвращаются через 24 часа или покупаются в магазине.
+async function useBoost(kind){
+  const R=G.rounds[G.round];if(R.userDone||R.ended||R.boosts[kind]||R.boostBusy)return;
+  if(hostedTraining&&trainingSync?.uid){
+    R.boostBusy=true;
+    const res=await wsCall('hint_use',{kind,level:G.level,reference:`${G.id}:r${G.round}:${kind}`});
+    R.boostBusy=false;
+    if(res.error){R.boostMsg=res.error;render();return;}
+    if(res.hints)applyAccount({hints:res.hints});
+  }
+  if(G.level==='hard'&&hintsOn()&&ACCOUNT.hints[kind]<=0){R.boostMsg='Подсказка закончилась. Восстановится через 24 часа или купите её в магазине.';render();return;}
   const fit=fitsAll(R.triple).filter(p=>p.sl>=30&&(kind!=='nat'||p.nat));const target=fit.find(p=>!G.used.has(p.id))||fit[0];
   if(kind==='letter'){R.boostMsg=target?`Подходящий игрок: фамилия на «${dropFirst(target.ru)[0].toUpperCase()}».`:'Подходящих игроков нет.';}
   if(kind==='nat'){R.boostMsg=target?`Один из подходящих игроков: ${NAT[target.nat]}.`:'Подходящих игроков нет.';}
-  if(kind==='time'){R.deadline+=5000;R.boostMsg='+5 секунд к таймеру.';}
+  if(kind==='time'){R.deadline+=30000;R.boostMsg='+30 секунд к таймеру.';}
   if(kind==='swap'){
     const t=R.triple,opts=[];
     for(let drop=0;drop<3;drop++){
@@ -11071,6 +11166,32 @@ function useBoost(kind){
   }
   R.boosts[kind]=true;
   const v=document.getElementById('ans')?.value||'';render();const i=document.getElementById('ans');if(i){i.value=v;i.focus();}
+}
+async function buyHint(kind){
+  const r=await wsCall('hint_buy',{kind});
+  if(r.error)ACCOUNT.notice=r.error;
+  else{applyAccount(r);ACCOUNT.notice=`Куплено: ${BOOSTS[kind].name}.`;}
+  const v=document.getElementById('ans')?.value||'';
+  if(G){render();const i=document.getElementById('ans');if(i){i.value=v;i.focus();}}
+}
+async function chooseHintServer(kind){
+  const r=await wsCall('hint_choose',{kind});
+  if(r.error){const m=document.getElementById('chooseMsg');if(m)m.textContent=r.error;return;}
+  applyAccount(r);ACCOUNT.notice=`Получена подсказка: ${BOOSTS[kind].name}.`;
+  if(G&&G.screen==='menu')renderMenu();
+}
+function boostsHTML(R,done){
+  const hard=G.level==='hard',h=hintsOn()?ACCOUNT.hints:null;
+  const items=[['letter','Первая буква'],['nat','Национальность'],['swap','Замена клуба'],['time','+30 секунд']]
+    .filter(([k])=>k!=='time'||G.L.time).map(([k,t])=>{
+      const n=hard&&h?h[k]:null,used=R.boosts[k]||done;
+      if(n!=null&&n<=0&&!used)return `<button class="chip buy-chip" data-buy-hint="${k}" ${R.boostBusy?'disabled':''}>${t}: купить за ${BOOSTS[k].price} ⚡</button>`;
+      return `<button class="chip" data-boost="${k}" ${used?'disabled':''}>${t}${n!=null?` · ${n}`:''}</button>`;
+    }).join('');
+  const head=hard&&h?`Подсказки: ${h.total}. На тяжёлом уровне тратятся и восстанавливаются через 24 часа`:'Подсказки — всегда доступны, по разу за раунд';
+  const timer=hard&&h&&h.restoreAt
+    ?`<span class="hint-timer">Восстановление подсказок через <b data-until="${h.restoreAt}">${fmtCountdown(h.restoreAt-(Date.now()+ACCOUNT.hintsOffset))}</b></span>`:'';
+  return `<div class="boosts"><span>${head}</span>${items}${timer}</div><p class="msg soft">${esc(R.boostMsg)}</p>`;
 }
 
 // ---------- финальный раунд ----------
@@ -11282,6 +11403,26 @@ function revealHTML(t){
     <p>${list.map(p=>`${esc(p.ru)}${RARE.has(p.id)?' <span class="star">★</span>':''}`).join(', ')}</p>
     <small>★ — малоизвестный игрок: за такого на все три клуба дают 6 очков.</small></div>`;
 }
+function hintChoiceMenuHTML(){
+  const h=ACCOUNT.hints;
+  if(!hostedTraining||!h||!(h.choices>0))return '';
+  return `<section><h2>Подсказка на выбор</h2>
+    <p class="sub">Вы заходили в игру 14 дней подряд! Выберите любую подсказку в подарок${h.choices>1?` (наград: ${h.choices})`:''}.</p>
+    <div class="hint-choice-btns">${BOOST_KINDS.map(k=>`<button class="chip" data-choose-hint="${k}">${BOOSTS[k].name}</button>`).join('')}</div>
+    <p class="msg" id="chooseMsg" aria-live="polite"></p></section>`;
+}
+function shopHTML(){
+  if(!hostedTraining||!trainingSync?.uid)return '';
+  if(!ACCOUNT.ready)return '<section><h2>Магазин подсказок</h2><p class="sub">Загружаем…</p></section>';
+  const w=ACCOUNT.wallet,h=ACCOUNT.hints;
+  if(!w||!h)return '<section><h2>Магазин подсказок</h2><p class="sub">Импульсы сейчас недоступны.</p></section>';
+  const items=BOOST_KINDS.map(k=>`<li><div><b>${BOOSTS[k].name}</b><small>в запасе: ${h[k]} · цена ${BOOSTS[k].price} ${plural(BOOSTS[k].price,'импульс','импульса','импульсов')}</small></div>
+    <button class="btn small" data-buy-shop="${k}" ${w.balance<BOOSTS[k].price?'disabled':''}>Купить · ${BOOSTS[k].price} ⚡</button></li>`).join('');
+  const timer=h.restoreAt?`<p class="hint-timer">Бесплатные подсказки восстановятся через <b data-until="${h.restoreAt}">${fmtCountdown(h.restoreAt-(Date.now()+ACCOUNT.hintsOffset))}</b></p>`:'';
+  return `<section><h2>Магазин подсказок</h2>
+    <p class="sub">Баланс: <b>${w.balance} ⚡</b>. На лёгком и среднем уровне подсказки всегда доступны, на тяжёлом — тратятся и восстанавливаются через 24 часа. Купленная подсказка сразу появляется в запасе.</p>
+    <ul class="shop">${items}</ul>${timer}</section>`;
+}
 function renderMenu(){  G=G||{};G.screen='menu';clearInterval(timer);
   const on=new Set(STATS.leagues),combos=on.size?allTriples(allowedClubs()).length:0;
   const lv=Object.entries(LEVELS).map(([k,L])=>`
@@ -11296,6 +11437,7 @@ function renderMenu(){  G=G||{};G.screen='menu';clearInterval(timer);
     <p class="lead">Назовите фамилию футболиста, который играл за все три клуба. Тренировка с ботом: 5 раундов и финальный раунд.</p>
   </header>
   ${homeLink}
+  ${accountLine()}
   <section><h2>Лиги</h2>
     <p class="sub">Тройки клубов собираются только из выбранных чемпионатов.</p>
     <div class="leagues">${LEAGUES.map(l=>`<button class="chip lg${on.has(l.id)?' on':''}" data-lg="${l.id}" aria-pressed="${on.has(l.id)}">${l.name}</button>`).join('')}</div>
@@ -11303,12 +11445,15 @@ function renderMenu(){  G=G||{};G.screen='menu';clearInterval(timer);
     <label class="check"><input type="checkbox" id="finalAll" ${STATS.finalAll?'checked':''}><span>В финальном раунде загадывать игроков из всех лиг, а не только из выбранных</span></label>
   </section>
   <section><h2>Выберите уровень</h2><p class="sub">Разминка перед игрой с друзьями: один на один с ботом, три уровня сложности.</p><div class="levels${combos?'':' off'}">${lv}</div></section>
+  ${hintChoiceMenuHTML()}
+  ${shopHTML()}
   ${trainingSync?.uid?`<section><h2>Рейтинг тренировок</h2>${RATING?ratingHTML(RATING):'<p class="sub">Загружаем ваш рейтинг…</p>'}</section>`:''}
-  <p class="meta">Подсказок накоплено: <b>${STATS.hints}</b>. Матчей сыграно: ${STATS.played}.</p>
+  <p class="meta">${hostedTraining?`Подсказок: <b>${ACCOUNT.hints?ACCOUNT.hints.total:'…'}</b>`:`Подсказок накоплено: <b>${STATS.hints}</b>`}. Матчей сыграно: ${STATS.played}.</p>
   <details class="rules"><summary>Как считаются очки</summary>
     <p>Игрок играл за все три клуба: 5 очков, за два: 3, за один: 1. Малоизвестный игрок за все три клуба — 6 очков. Если вы уже называли этого игрока в матче, максимум 3 очка.</p>
     <p>В финальном раунде загадан действующий или завершивший карьеру игрок. Известный игрок: 5 очков на первом этапе, на каждом следующем на одно меньше; малоизвестный: от 7 до 3. После неверной попытки игра сравнивает названного игрока с загаданным. Одна попытка на этап. Как только вы угадали, матч заканчивается, а бот показывает, на каком этапе угадал он.</p>
     <p>Достаточно написать фамилию, имя подставится само. Принимаются русские и английские написания. Если в фамилии опечатка, игра предложит правильный вариант.</p>
+    <p>Подсказки: первая буква — 5 импульсов, национальность — 10, замена клуба — 10, +30 секунд — 20. На лёгком и среднем уровне они доступны всегда, на тяжёлом тратятся и восстанавливаются через 24 часа или покупаются в магазине.</p>
     <p>Ответы бота скрыты до конца матча. В базе прототипа ${PL.length} игроков.</p>
   </details>
   <section class="support"><p>Заметили ошибку в игроке, клубе или подсказке? Сообщите нам — мы всё проверим и исправим.</p>
@@ -11318,11 +11463,11 @@ function renderMenu(){  G=G||{};G.screen='menu';clearInterval(timer);
   app.querySelectorAll('.level').forEach(b=>{b.disabled=!combos;b.onclick=()=>newGame(b.dataset.level);});
   app.querySelectorAll('[data-lg]').forEach(b=>b.onclick=()=>{const id=b.dataset.lg;const set=new Set(STATS.leagues);
     set.has(id)?set.delete(id):set.add(id);STATS.leagues=[...set];saveStats(STATS);const y=window.scrollY;renderMenu();window.scrollTo(0,y);});
+  app.querySelectorAll('[data-buy-shop]').forEach(b=>b.onclick=()=>buyHint(b.dataset.buyShop));
+  app.querySelectorAll('[data-choose-hint]').forEach(b=>b.onclick=()=>chooseHintServer(b.dataset.chooseHint));
 }
 function renderRound(){
   const R=G.rounds[G.round],done=R.userDone||R.ended,total=G.rounds.reduce((s,r)=>s+(r.userPts||0),0);
-  const boosts=[['letter','Первая буква'],['nat','Национальность'],['time','+5 секунд'],['swap','Замена клуба']]
-    .filter(([k])=>k!=='time'||G.L.time).map(([k,t])=>`<button class="chip" data-boost="${k}" ${R.boosts[k]||done?'disabled':''}>${t}</button>`).join('');
   app.innerHTML=`
   ${navHTML()}
   <div class="top"><span>Раунд ${G.round+1} из ${ROUNDS}</span><span>Ваши очки: <b>${total}</b></span></div>
@@ -11333,14 +11478,15 @@ function renderRound(){
   ${R.ended?`<button class="btn wide" id="next">${G.round+1<ROUNDS?'Следующий раунд':'К финальному раунду'}</button>`:inputHTML(done,'Фамилия игрока','Ответить')+(done?'':`<button class="link" id="skip">Пропустить раунд</button>`)}
   <p class="msg" id="msg" aria-live="polite">${esc(R.msg)}</p>
   ${R.reveal?revealHTML(R.triple):''}
-  ${R.ended?'':`<div class="boosts"><span>Подсказки тренировки, по разу за раунд:</span>${boosts}</div><p class="msg soft">${esc(R.boostMsg)}</p>`}`;
+  ${R.ended?'':boostsHTML(R,done)}`;
   R.dealt=true;
   bindAnswer(submitAnswer);
   app.querySelectorAll('[data-boost]').forEach(b=>b.onclick=()=>useBoost(b.dataset.boost));
+  app.querySelectorAll('[data-buy-hint]').forEach(b=>b.onclick=()=>buyHint(b.dataset.buyHint));
   const n=document.getElementById('next');if(n){n.onclick=nextRound;n.focus();}
   const sk=document.getElementById('skip');if(sk)sk.onclick=skipRound;
   bindExit();
-  if(G.L.time)updTimer(Math.max(0,R.deadline-performance.now()),G.L.time*1000+(R.boosts.time?5000:0));
+  if(G.L.time)updTimer(Math.max(0,R.deadline-performance.now()),G.L.time*1000+(R.boosts.time?30000:0));
 }
 function renderFinal(){
   const F=G.final,n=shownHints(F.stage);
@@ -11376,6 +11522,7 @@ function renderResults(){
   app.innerHTML=`
   <header class="score"><p>${head}</p><div class="board"><span>Вы</span><b>${G.ut}</b><i>:</i><b>${G.bt}</b><span>Бот</span></div>
     ${G.gotHint?'<p class="gift">Получена подсказка для мультиплеера</p>':''}
+    ${accountLine()}
     <p class="botline">Финальный раунд: загадан <b>${esc(F.f.p.ru)}</b>. Вы ${F.userStage?'угадали на этапе '+F.userStage:'не угадали'}, бот ${st(F.botStage)}.</p></header>
   <div class="tablewrap"><table><thead><tr><th></th><th>Клубы</th><th>Вы</th><th>Бот</th></tr></thead><tbody>${rows}
     <tr class="fin"><td class="rn">Ф</td><td>Загадан: <b>${esc(F.f.p.ru)}</b></td>

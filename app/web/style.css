@@ -159,11 +159,24 @@ tr.fin td{border-bottom:2px solid var(--ink)}
 .or{text-align:center;color:var(--muted);font-size:13px;margin:4px 0}
 .err{color:var(--accent);font-weight:700;min-height:1.4em;margin:8px 2px 0}
 .banner{position:sticky;top:0;z-index:5;background:var(--gold);color:var(--on-gold);font-weight:800;text-align:center;padding:8px 12px;border-bottom:2px solid var(--ink)}
-.homenav{position:sticky;top:0;z-index:7;display:flex;margin:-12px 0 6px;padding:6px 0 8px;
-  background:linear-gradient(var(--bg) 72%,transparent)}
+.topbar{position:sticky;top:0;z-index:7;display:flex;justify-content:space-between;align-items:center;gap:10px;
+  margin:-12px 0 6px;padding:6px 0 8px;background:linear-gradient(var(--bg) 72%,transparent)}
 .homebtn{border:1.5px solid var(--line);background:var(--surface);border-radius:999px;padding:6px 12px;
   font:700 13px/1 var(--body);color:var(--muted)}
 .homebtn.armed{border-color:var(--accent);color:var(--accent);font-weight:800}
+.pulse{display:inline-flex;align-items:center;gap:6px;border:1.5px solid var(--ink);background:var(--surface);
+  border-radius:999px;padding:5px 12px 5px 10px;font:700 13px/1 var(--body);color:var(--ink);box-shadow:0 2px 0 var(--ink);white-space:nowrap}
+.pulse i{font-style:normal;color:var(--gold);font-size:14px}
+.pulse b{font:800 14px/1 var(--display)}
+.gift-note{margin:10px 0 0;padding:9px 12px;border-radius:10px;border:2px solid var(--ink);background:var(--gold);color:var(--on-gold);font-weight:800;font-size:14px}
+.notice{margin:10px 0 0;padding:9px 12px;border-radius:10px;border:2px solid var(--ink);background:var(--surface);font-weight:600;font-size:14px}
+.hint-clock{font-variant-numeric:tabular-nums;font-weight:800}
+.hint-choice{margin:12px 0 0;padding:12px 14px;border:2px solid var(--ink);border-radius:12px;background:var(--surface)}
+.hint-choice p{margin:0 0 8px}
+.hint-choice-btns{display:flex;flex-wrap:wrap;gap:6px}
+.bet-gift{background:var(--ink);color:var(--bg)}
+.people .tag.bal{color:var(--ink)}
+.people .tag.bal.short{color:var(--accent);font-weight:800}
 .roomcap{font:600 14px var(--display);color:var(--muted);margin:-2px 0 10px}
 .roomcode{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--surface);border:2px solid var(--ink);border-radius:14px;padding:14px 16px;box-shadow:0 4px 0 var(--ink);margin:12px 0 18px}
 .roomcode small{display:block;color:var(--muted);font-size:13px}

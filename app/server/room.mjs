@@ -3,25 +3,30 @@
 import { norm } from '../game/engine.mjs';
 
 export const MAX_PLAYERS = 8;
+// Ставка в комнатах друзей всегда одна: 5 импульсов с каждого участника.
+export const BET = 5;
+// Доля победителя: при ничьей банк делится поровну, нечётное округляется вверх.
+export const betShare = (pot, winners) => (winners > 0 ? Math.ceil(pot / winners) : 0);
 const FAST = process.env.TEST_FAST ? 0.05 : 1;   // в автотестах паузы короче
 const PAUSE_AFTER_ROUND = 3500 * FAST;   // показать свой результат перед следующим раундом
 const PAUSE_AFTER_STAGE = 1200 * FAST;
 const LEVELS = ['easy', 'medium', 'hard'];
 const ANSWER_TIMES = [15, 30, 45, 60];
-export const DEFAULT_SETTINGS = { level: 'medium', answerTime: 30, finalTime: 45 };
+export const DEFAULT_SETTINGS = { level: 'medium', answerTime: 30, finalTime: 45, bet: false };
 
 export class Room {
-  constructor(code, { engine, hostUid, chatId = null, settings = {}, title = '', onChange, onStarted, onAborted, onFinished, onTitle }) {
+  constructor(code, { engine, hostUid, chatId = null, settings = {}, title = '', onChange, onStarted, onAborted, onFinished, onTitle, onBetStart }) {
     this.code = code;
     this.E = engine;
     this.hostUid = hostUid;
     this.chatId = chatId;
     this.title = title || '';
     this.settings = { ...DEFAULT_SETTINGS, ...settings };
-    this.members = new Map();        // uid -> {uid, name, online, spectator}
+    this.members = new Map();        // uid -> {uid, name, online, spectator, spectatorBet}
     this.phase = 'lobby';
     this.match = null;
     this.matchId = null;
+    this.bets = null;                // {betId, paid} матча на импульсы; живёт до итогов или отмены
     this.results = null;
     this.timer = null;
     this.onChange = onChange || (() => {});
@@ -29,6 +34,7 @@ export class Room {
     this.onAborted = onAborted || (() => {});
     this.onFinished = onFinished || (() => {});
     this.onTitle = onTitle || (() => {});
+    this.onBetStart = onBetStart || (() => ({ error: 'Игра на импульсы недоступна' }));
     this.emptySince = Date.now();
   }
 
@@ -76,6 +82,7 @@ export class Room {
     if (uid !== this.hostUid || (this.phase !== 'lobby' && this.phase !== 'results')) return { error: 'Настройки меняет создатель комнаты в лобби' };
     if (LEVELS.includes(s.level)) this.settings.level = s.level;
     if (ANSWER_TIMES.includes(+s.answerTime)) this.settings.answerTime = +s.answerTime;
+    if (typeof s.bet === 'boolean') this.settings.bet = s.bet;
     this.changed();
     return { ok: true };
   }
@@ -94,10 +101,21 @@ export class Room {
   start(uid) {
     if (uid !== this.hostUid) return { error: 'Начать матч может только создатель комнаты' };
     if (this.phase !== 'lobby' && this.phase !== 'results') return { error: 'Матч уже идёт' };
-    for (const m of this.members.values()) m.spectator = !m.online;
+    for (const m of this.members.values()) { m.spectator = !m.online; m.spectatorBet = false; }
     for (const [id, m] of this.members) if (!m.online) this.members.delete(id);
-    const players = [...this.members.keys()];
+    let players = [...this.members.keys()];
     if (players.length < 2) return { error: 'Нужно хотя бы двое игроков' };
+    let bets = null;
+    if (this.settings.bet) {
+      // Ставку собирает сервер: кто не смог поставить 5 импульсов, остаётся в комнате зрителем.
+      const res = this.onBetStart(players) || {};
+      if (res.error) return res;
+      const paid = (res.paid || []).filter(u => this.members.has(u));
+      if (paid.length < 2) return { error: 'Для игры на импульсы нужно хотя бы двое игроков с 5 импульсами' };
+      for (const m of this.members.values()) if (!paid.includes(m.uid)) { m.spectator = true; m.spectatorBet = true; }
+      players = paid;
+      bets = { betId: res.betId, paid };
+    }
     const allowed = this.E.allowedFor(this.E.leagues.map(l => l.id));
     this.match = {
       players,
@@ -109,10 +127,12 @@ export class Room {
       pending: new Map(),            // uid -> pid[], варианты «может быть, вы имели в виду»
       final: null,
     };
+    this.bets = bets;
     try {
       this.matchId = this.onStarted(this) ?? null;
     } catch (e) {
       this.match = null;
+      this.bets = null;
       throw e;
     }
     this.results = null;
@@ -285,12 +305,12 @@ export class Room {
     this.results = null;
     this.phase = 'lobby';
     for (const [uid, m] of this.members) {
-      if (m.online) m.spectator = false;
+      if (m.online) { m.spectator = false; m.spectatorBet = false; }
       else this.members.delete(uid);
     }
     if (!this.members.get(this.hostUid)?.online) this.#passHost();
     try { this.onAborted(this); }
-    finally { this.matchId = null; }
+    finally { this.matchId = null; this.bets = null; }
     this.changed();
     return true;
   }
@@ -324,14 +344,15 @@ export class Room {
         })),
       })),
       final: { name: F.f.p.ru, rare: F.f.rare, retired: F.f.retired, hints: E.hints(F.f, 5) },
+      bet: this.bets ? { cost: BET, paid: [...this.bets.paid] } : null,
     };
     this.results = result;
     this.phase = 'results';
     this.match = null;
-    for (const m of this.members.values()) m.spectator = false;
+    for (const m of this.members.values()) { m.spectator = false; m.spectatorBet = false; }
     for (const [id, m] of this.members) if (!m.online) this.members.delete(id);
     try { this.onFinished(this, result); }
-    finally { this.matchId = null; }
+    finally { this.matchId = null; this.bets = null; }
     this.changed();
   }
   backToLobby(uid) {
@@ -348,7 +369,10 @@ export class Room {
     const v = {
       code: this.code, title: this.title, phase: this.phase, me: uid, hostUid: this.hostUid, settings: this.settings,
       serverNow: now, season, seasonAll: board?.all || [], chat: !!this.chatId,
-      players: [...this.members.values()].map(m => ({ uid: m.uid, name: m.name, online: m.online, spectator: m.spectator })),
+      bet: { cost: BET, enabled: !!this.settings.bet, pot: this.bets ? BET * this.bets.paid.length : 0,
+        paid: this.bets ? this.bets.paid : [] },
+      players: [...this.members.values()].map(m => ({ uid: m.uid, name: m.name, online: m.online, spectator: m.spectator,
+        spectatorBet: !!m.spectatorBet })),
     };
     if (this.phase === 'round') {
       const r = M.rounds[M.rounds.length - 1], a = r.answers.get(uid);

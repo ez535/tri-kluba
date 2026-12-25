@@ -259,7 +259,7 @@ function formatGrowth(m) {
     `Новые за период (когорта): ${t.users}, переходов по ссылкам: ${t.visits}`,
     `Воронка: начали тренировку ${t.training_started} (${pct(f.start_rate)}) → закончили ${t.training_completed} (${pct(f.complete_rate)}) → повторили ${t.training_replayed} (${pct(f.replay_rate)})`,
     `Возвраты: D1 ${pct(t.d1.rate)} (${t.d1.returned}/${t.d1.eligible}), D3 ${pct(t.d3.rate)} (${t.d3.returned}/${t.d3.eligible}), D7 ${pct(t.d7.rate)} (${t.d7.returned}/${t.d7.eligible})`,
-    `Приглашения: ${a.invites.invites}, из них сыграли ${a.invites.played}, дошли до второй игры ${a.invites.second_stage}`,
+    `Приглашения: ${a.invites.invites}, из них сыграли ${a.invites.played}, получили вторую награду ${a.invites.second_stage}`,
   ];
   if (a.wallet.wallets || a.wallet.granted) {
     lines.push(`Импульсы: начислено ${a.wallet.granted}, потрачено ${a.wallet.spent}, на балансах ${a.wallet.balance} (кошельков: ${a.wallet.wallets})`);

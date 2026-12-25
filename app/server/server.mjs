@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createEngine } from '../game/engine.mjs';
 import { attach } from './ws.mjs';
 import { openDb } from './db.mjs';
-import { Room, DEFAULT_SETTINGS } from './room.mjs';
+import { Room, DEFAULT_SETTINGS, BET, betShare } from './room.mjs';
 import { verifyInitData, startBot } from './telegram.mjs';
 import { MAX_MATCH_POINTS } from './rating.mjs';
 import { metricsResponse } from './metrics.mjs';
@@ -63,8 +63,21 @@ function makeRoom(code, hostUid, chatId, settings, title) {
       quietly('match_started', () => growth.matchStarted(r.code, r.match.players, id));
       return id;
     },
-    onAborted: r => db.abortMatch(r.matchId),
+    onAborted: r => {
+      db.abortMatch(r.matchId);
+      // Матч на импульсы прерван — ставки возвращаются участникам.
+      if (r.bets) quietly('bet_refund', () => { for (const uid of r.bets.paid) growth.betRefund(uid, BET, r.bets.betId); });
+    },
     onFinished: (r, result) => {
+      // Банк ставок: победитель забирает всё, при ничьей первые места делят банк поровну (нечётное округляется вверх).
+      if (result.bet) quietly('bet_payout', () => {
+        const paid = new Set(result.bet.paid), pot = BET * paid.size;
+        const winners = result.rows.filter(x => x.rank === 1 && paid.has(x.uid)).map(x => x.uid);
+        const share = betShare(pot, winners.length);
+        const payouts = {};
+        for (const uid of winners) { payouts[uid] = share; growth.betPay(uid, share, r.bets.betId); }
+        result.bet = { ...result.bet, pot, winners, share, payouts };
+      });
       const winners = result.rows.filter(x => x.rank === 1).length;
       const saved = db.saveMatch(r.code, result, result.rows.map(x => ({ uid: x.uid, points: x.total, win: x.rank === 1 && winners === 1 })), r.matchId);
       if (saved) quietly('match_completed', () => growth.matchCompleted(r.code, result.rows, db.room(r.code)?.kind || 'friends'));
@@ -72,6 +85,19 @@ function makeRoom(code, hostUid, chatId, settings, title) {
       boards.delete(r.code);
       db.saveRoom(r.code, r.settings, r.hostUid);
       if (r.chatId && bot) bot.send(r.chatId, resultsText(result)).catch(e => log('Telegram:', e.message));
+    },
+    // Собираем ставку 5 импульсов с каждого, у кого хватает: остальные остаются зрителями.
+    onBetStart: players => {
+      const eligible = players.filter(uid => (growth.wallet(uid)?.balance ?? 0) >= BET);
+      if (eligible.length < 2) return { error: 'Для игры на импульсы нужно хотя бы двое игроков с 5 импульсами' };
+      const betId = crypto.randomUUID();
+      const paid = [];
+      for (const uid of eligible) if (growth.betPlace(uid, BET, betId)?.ok) paid.push(uid);
+      if (paid.length < 2) {
+        for (const uid of paid) growth.betRefund(uid, BET, betId);
+        return { error: 'Для игры на импульсы нужно хотя бы двое игроков с 5 импульсами' };
+      }
+      return { paid, betId };
     },
   });
   rooms.set(code, room);
@@ -87,7 +113,11 @@ function broadcast(room) {
   const b = board(room.code);
   for (const m of room.members.values()) {
     if (!m.online) continue;
-    const msg = JSON.stringify({ t: 'room', room: room.view(m.uid, b) });
+    const view = room.view(m.uid, b);
+    view.wallet = growth.wallet(m.uid);
+    // Для комнаты на импульсы показываем балансы участников: видно, кому хватает на ставку.
+    if (room.settings.bet) view.balances = Object.fromEntries([...room.members.keys()].map(u => [u, growth.wallet(u)?.balance ?? null]));
+    const msg = JSON.stringify({ t: 'room', room: view });
     for (const c of sockets.get(m.uid) || []) if (c.code === room.code) c.sock.send(msg);
   }
 }
@@ -211,23 +241,32 @@ const ws = attach(server, '/ws', sock => {
         if (c.uid) return;
         let tg = null;
         if (m.initData) tg = verifyInitData(String(m.initData), ENV.botToken);
+        let fresh = false;   // новый игрок: первый вход — приветственные импульсы
         if (tg) {
           c.uid = 'tg' + tg.id;
           const known = db.user(c.uid);
+          fresh = !known;
           c.name = known?.name || cleanName(tg.name); db.saveUser(c.uid, c.name, tg.id);
           if (!known) quietly('name_entered', () => growth.track(c.uid, 'name_entered', { telegram: true }));
         }
         else {
           c.uid = typeof m.uid === 'string' && UID_RE.test(m.uid) && !/^tg\d+$/.test(m.uid) ? m.uid : crypto.randomBytes(12).toString('hex');
-          c.name = db.user(c.uid)?.name || cleanName(m.name);
+          const known = db.user(c.uid);
+          c.name = known?.name || cleanName(m.name);
+          fresh = !known && !!c.name;
           if (c.name) db.saveUser(c.uid, c.name);
         }
         if (!sockets.has(c.uid)) sockets.set(c.uid, new Set());
         sockets.get(c.uid).add(c);
         c.sessionId = db.startSession(c.uid);
+        // Приветственные импульсы — только новому игроку; ежедневный вход — один раз в календарный день.
+        const bonus = quietly('hello_rewards', () => ({
+          welcome: fresh ? growth.welcome(c.uid) : null,
+          daily: growth.dailyLogin(c.uid),
+        })) || {};
         sock.send(JSON.stringify({ t: 'hello', uid: c.uid, name: c.name, telegram: !!tg, startParam: tg?.startParam || null,
           bot: bot?.username || null, app: ENV.appShortName || null, publicUrl: ENV.publicUrl, profile: db.profile(c.uid),
-          wallet: growth.wallet(c.uid) }));
+          wallet: growth.wallet(c.uid), hints: growth.hints(c.uid), welcome: bonus.welcome?.amount || 0, daily: bonus.daily || null }));
         return;
       }
       if (!c.uid) return reply(i, { error: 'Нет соединения с профилем' });
@@ -237,9 +276,12 @@ const ws = attach(server, '/ws', sock => {
           if (n.length < 2) return reply(i, { error: 'Имя — от 2 до 20 символов' });
           const first = !db.user(c.uid);
           c.name = n; db.saveUser(c.uid, n);
-          if (first) quietly('name_entered', () => growth.track(c.uid, 'name_entered'));
+          if (first) {
+            quietly('name_entered', () => growth.track(c.uid, 'name_entered'));
+            quietly('welcome', () => growth.welcome(c.uid));
+          }
           const r = room(); if (r?.members.has(c.uid)) { r.members.get(c.uid).name = n; r.changed(); }
-          return reply(i, { ok: true, name: n });
+          return reply(i, { ok: true, name: n, wallet: growth.wallet(c.uid), hints: growth.hints(c.uid) });
         }
         case 'queue_cancel': cancelQueue(); return reply(i, { ok: true });
         case 'queue_join': {
@@ -273,6 +315,21 @@ const ws = attach(server, '/ws', sock => {
           if (!c.name) return reply(i, { error: 'Сначала представьтесь' });
           return reply(i, { ok: true, code: growth.inviteCode(c.uid) });
         }
+        case 'hints': return reply(i, { ok: true, hints: growth.hints(c.uid), wallet: growth.wallet(c.uid) });
+        case 'hint_use': {
+          const out = growth.useHint(c.uid, { kind: m.kind, level: m.level, reference: m.reference });
+          return reply(i, out.error ? { error: out.error, hints: out.hints } : { ok: true, ...out, wallet: growth.wallet(c.uid) });
+        }
+        case 'hint_buy': {
+          const out = growth.buyHint(c.uid, m.kind);
+          if (out.error) return reply(i, { error: out.error, wallet: growth.wallet(c.uid), hints: growth.hints(c.uid) });
+          return reply(i, { ok: true, ...out, wallet: growth.wallet(c.uid) });
+        }
+        case 'hint_choose': {
+          const out = growth.chooseHint(c.uid, m.kind);
+          if (out.error) return reply(i, { error: out.error, hints: growth.hints(c.uid) });
+          return reply(i, { ok: true, ...out, wallet: growth.wallet(c.uid) });
+        }
         case 'create': {
           if (!c.name) return reply(i, { error: 'Сначала представьтесь' });
           const code = newCode();
@@ -291,7 +348,7 @@ const ws = attach(server, '/ws', sock => {
           db.touchSession(c.sessionId, +m.activeMs || 0);
           return reply(i, { ok: true });
         }
-        case 'profile': return reply(i, { ok: true, profile: db.profile(c.uid), wallet: growth.wallet(c.uid) });
+        case 'profile': return reply(i, { ok: true, profile: db.profile(c.uid), wallet: growth.wallet(c.uid), hints: growth.hints(c.uid) });
         case 'leaderboard': {
           const kind = m.kind === 'season' ? 'season' : 'all';
           return reply(i, { ok: true, board: db.leaderboard(kind, c.uid) });
@@ -311,7 +368,10 @@ const ws = attach(server, '/ws', sock => {
       const r = room();
       if (!r) return reply(i, { error: 'Вы не в комнате' });
       const act = {
-        settings: () => r.setSettings(c.uid, m.settings || {}),
+        settings: () => {
+          if (m.settings?.bet === true && !growth.walletActive(c.uid)) return { error: 'Игра на импульсы недоступна' };
+          return r.setSettings(c.uid, m.settings || {});
+        },
         title: () => r.setTitle(c.uid, m.title),
         start: () => r.start(c.uid),
         answer: () => r.answer(c.uid, m.text),

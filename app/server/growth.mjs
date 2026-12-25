@@ -22,13 +22,29 @@ export const experimentGroup = uid =>
 
 export const CLIENT_EVENTS = new Set(['landing_open', 'training_started', 'invite_clicked']);
 export const EVENTS = new Set([...CLIENT_EVENTS, 'name_entered', 'training_completed', 'training_replayed',
-  'room_created', 'match_started', 'match_completed', 'achievement_unlocked', 'reward_granted', 'reward_spent']);
+  'room_created', 'match_started', 'match_completed', 'achievement_unlocked', 'reward_granted', 'reward_spent',
+  'daily_login', 'hint_used']);
 export const GRANT_REASONS = new Set(['first_training', 'bot_win', 'daily_task', 'weekly_task', 'achievement',
-  'friend_completed_match']);
-export const SPEND_REASONS = new Set(['hint_spent', 'theme_unlocked']);
-export const REWARDS = { first_training: 50, bot_win: 10, achievement: 25, invite_first: 30, invite_second: 70 };
-export const LIMITS = { botWinsPerDay: 5, inviteRewardsPerWeek: 10, clientEventsPerDay: 300 };
+  'friend_completed_match', 'welcome', 'daily_login', 'bet_win', 'bet_refund']);
+export const SPEND_REASONS = new Set(['hint_spent', 'theme_unlocked', 'hint_buy', 'bet']);
+export const REWARDS = { first_training: 50, bot_win: 10, achievement: 25, invite_first: 10, invite_second: 40,
+  welcome: 100 };
+export const LIMITS = { botWinsPerDay: 5, clientEventsPerDay: 300 };
 export const WALLET_MODES = ['off', 'ab', 'on'];
+
+// Ежедневный вход: длина цикла — неделя; за 14 дней подряд даётся подсказка на выбор.
+export const DAILY_REWARDS = [2, 3, 4, 5, 8, 10, 10];
+export const DAILY_HINT_STREAK = 14;
+// Подсказки в магазине и их цены в импульсах.
+export const HINTS = {
+  letter: { title: 'Первая буква', price: 5 },
+  nat: { title: 'Национальность', price: 10 },
+  swap: { title: 'Замена клуба', price: 10 },
+  time: { title: '+30 секунд', price: 20 },
+};
+// На тяжёлом уровне бесплатно восстанавливается по одной подсказке каждого вида раз в 24 часа.
+export const FREE_HINTS = 1;
+export const HINT_RESTORE_MS = DAY;
 
 // tzOffsetMin — часовой пояс календарного дня (по умолчанию Москва): лимиты «в день» и дни визитов.
 export function createGrowth(db, { walletMode = 'off', tzOffsetMin = 180 } = {}) {
@@ -59,8 +75,21 @@ export function createGrowth(db, { walletMode = 'off', tzOffsetMin = 180 } = {})
     inviteSecond: db.prepare('UPDATE invites SET second_stage = ? WHERE invitee = ? AND second_stage IS NULL'),
     trainingRows: db.prepare('SELECT level, player_points, bot_points FROM training_results WHERE uid = ? ORDER BY finished, rowid'),
     matchesDone: db.prepare(`SELECT COUNT(*) AS n FROM analytics_events WHERE uid = ? AND event = 'match_completed'`),
-    visitDays: db.prepare('SELECT COUNT(DISTINCT CAST((started + ?) / 86400000 AS INTEGER)) AS n FROM app_sessions WHERE uid = ?'),
     wallet: db.prepare('SELECT balance FROM wallets WHERE uid = ?'),
+    dailyGet: db.prepare('SELECT * FROM daily_logins WHERE uid = ?'),
+    dailySave: db.prepare(`INSERT INTO daily_logins(uid, last_day, streak, choices, updated) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(uid) DO UPDATE SET last_day = excluded.last_day, streak = excluded.streak,
+        choices = excluded.choices, updated = excluded.updated`),
+    dailyChoices: db.prepare('UPDATE daily_logins SET choices = ?, updated = ? WHERE uid = ?'),
+    hintsGet: db.prepare('SELECT * FROM user_hints WHERE uid = ?'),
+    hintsInit: db.prepare(`INSERT INTO user_hints(uid, letter, nat, swap, time, restore_at, updated)
+      VALUES (?, 1, 1, 1, 1, NULL, ?) ON CONFLICT(uid) DO NOTHING`),
+    hintsSet: db.prepare('UPDATE user_hints SET letter = ?, nat = ?, swap = ?, time = ?, restore_at = ?, updated = ? WHERE uid = ?'),
+    hintsRestore: db.prepare('UPDATE user_hints SET restore_at = ?, updated = ? WHERE uid = ?'),
+    hintInc: Object.fromEntries(Object.keys(HINTS).map(k =>
+      [k, db.prepare(`UPDATE user_hints SET ${k} = ${k} + ?, updated = ? WHERE uid = ?`)])),
+    hintUseGet: db.prepare('SELECT * FROM hint_uses WHERE uid = ? AND reference = ?'),
+    hintUseAdd: db.prepare('INSERT INTO hint_uses(uid, reference, kind, level, created) VALUES (?, ?, ?, ?, ?)'),
     addTx: db.prepare(`INSERT INTO wallet_transactions(uid, amount, reason, reference_id, created) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(uid, reason, reference_id) DO NOTHING`),
     credit: db.prepare(`INSERT INTO wallets(uid, balance, updated) VALUES (?, ?, ?)
@@ -141,6 +170,8 @@ export function createGrowth(db, { walletMode = 'off', tzOffsetMin = 180 } = {})
       if (!repeat) track(uid, 'landing_open', inviter ? { invite: true } : null, source);
       // Приглашение засчитываем только новому человеку и только первому пригласившему.
       const invited = !!(inviter && inviter !== uid && fresh && q.addInvite.run(uid, inviter, now).changes);
+      // Пригласивший получает 10 импульсов сразу, как только новый игрок зашёл по его ссылке.
+      if (invited) grant(inviter, REWARDS.invite_first, 'friend_completed_match', `inv1:${uid}`);
       return { ref: source, invited };
     });
   }
@@ -157,26 +188,127 @@ export function createGrowth(db, { walletMode = 'off', tzOffsetMin = 180 } = {})
     return { ok: true };
   }
 
-  // Награды пригласившему: часть — за первую игру друга, остальное — за вторую игру
-  // после второго визита (другой календарный день) или совместного матча. Не больше лимита в неделю.
-  function inviteProgress(invitee, coPlayers = []) {
+  // Вторая часть награды пригласившему: 40 импульсов, как только друг отыграл одну игру —
+  // с ботом (любой сложности) или сетевую. Один раз на приглашённого.
+  function inviteProgress(invitee) {
     const inv = q.invite.get(invitee);
     if (!inv || !q.user.get(invitee)) return [];
     const games = q.trainingRows.all(invitee).length + q.matchesDone.get(invitee).n;
-    const out = [];
-    const reward = (amount, stage) => {
-      if (q.txCount.get(inv.inviter, 'friend_completed_match', Date.now() - 7 * DAY).n >= LIMITS.inviteRewardsPerWeek) return;
-      const r = grant(inv.inviter, amount, 'friend_completed_match', `${stage}:${invitee}`);
-      if (r) out.push({ uid: inv.inviter, ...r });
-    };
+    if (games < 1) return [];
     const now = Date.now();
-    if (games >= 1) { q.inviteFirst.run(now, invitee); reward(REWARDS.invite_first, 'inv1'); }
-    const together = coPlayers.includes(inv.inviter);
-    if (games >= 2 && (together || q.visitDays.get(off, invitee).n >= 2)) {
-      q.inviteSecond.run(now, invitee); reward(REWARDS.invite_second, 'inv2');
-    }
-    return out;
+    if (!q.inviteFirst.run(now, invitee).changes) return [];
+    q.inviteSecond.run(now, invitee);
+    const r = grant(inv.inviter, REWARDS.invite_second, 'friend_completed_match', `inv2:${invitee}`);
+    return r ? [{ uid: inv.inviter, ...r }] : [];
   }
+
+  // ---------- ежедневный вход ----------
+  // Серия календарных дней (в часовом поясе tzOffsetMin). Награда — по циклу из DAILY_REWARDS;
+  // за каждые 14 дней подряд — подсказка на выбор.
+  function dailyLogin(uid) {
+    if (!uid) return null;
+    const now = Date.now();
+    const today = Math.floor((now + off) / DAY);
+    return atomically(() => {
+      const cur = q.dailyGet.get(uid);
+      if (cur && cur.last_day === today) {
+        return { granted: false, streak: cur.streak, day: ((cur.streak - 1) % DAILY_REWARDS.length) + 1,
+          amount: 0, choices: cur.choices, hintChoice: false };
+      }
+      const streak = cur && cur.last_day === today - 1 ? cur.streak + 1 : 1;
+      const day = ((streak - 1) % DAILY_REWARDS.length) + 1;
+      const amount = DAILY_REWARDS[day - 1];
+      const bonus = walletActive(uid) && streak % DAILY_HINT_STREAK === 0;
+      const choices = (cur?.choices ?? 0) + (bonus ? 1 : 0);
+      q.dailySave.run(uid, today, streak, choices, now);
+      const g = grant(uid, amount, 'daily_login', `day:${today}`);
+      track(uid, 'daily_login', { streak, day, amount: g ? amount : 0, hint_choice: bonus });
+      return { granted: !!g, streak, day, amount: g ? amount : 0, choices, hintChoice: bonus };
+    });
+  }
+
+  // ---------- подсказки ----------
+  // Состояние запаса: по видам, всего, таймер восстановления и неиспользованные награды-выборы.
+  function hints(uid) {
+    const now = Date.now();
+    q.hintsInit.run(uid, now);
+    let h = q.hintsGet.get(uid);
+    if (h.restore_at != null && now >= h.restore_at) {
+      h = { ...h, letter: Math.max(h.letter, FREE_HINTS), nat: Math.max(h.nat, FREE_HINTS),
+        swap: Math.max(h.swap, FREE_HINTS), time: Math.max(h.time, FREE_HINTS), restore_at: null };
+      q.hintsSet.run(h.letter, h.nat, h.swap, h.time, null, now, uid);
+    }
+    const daily = q.dailyGet.get(uid);
+    const counts = { letter: h.letter, nat: h.nat, swap: h.swap, time: h.time };
+    return { ...counts, total: counts.letter + counts.nat + counts.swap + counts.time,
+      restoreAt: h.restore_at ?? null, choices: daily?.choices ?? 0, free: !walletActive(uid), now };
+  }
+
+  // Трата подсказки. На лёгком и среднем — всегда доступны и запас не тратят;
+  // на тяжёлом списываются, и с первой траты запускается 24-часовое восстановление.
+  function useHint(uid, { kind, level, reference } = {}) {
+    if (!HINTS[kind]) return { error: 'Неизвестная подсказка' };
+    if (!['easy', 'medium', 'hard'].includes(level)) return { error: 'Некорректный уровень' };
+    if (typeof reference !== 'string' || !reference || reference.length > 128) return { error: 'Некорректная ссылка на подсказку' };
+    if (!walletActive(uid)) return { ok: true, free: true, hints: hints(uid) };
+    return atomically(() => {
+      const now = Date.now();
+      if (q.hintUseGet.get(uid, reference)) return { ok: true, duplicate: true, hints: hints(uid) };
+      if (level !== 'hard') {
+        q.hintUseAdd.run(uid, reference, kind, level, now);
+        return { ok: true, free: true, hints: hints(uid) };
+      }
+      const h = hints(uid);
+      if (h[kind] <= 0)
+        return { error: 'Подсказка закончилась: она восстановится через 24 часа или её можно купить в магазине', hints: h };
+      q.hintInc[kind].run(-1, now, uid);
+      if (h.restoreAt == null) q.hintsRestore.run(now + HINT_RESTORE_MS, now, uid);
+      q.hintUseAdd.run(uid, reference, kind, level, now);
+      track(uid, 'hint_used', { kind, level, reference });
+      return { ok: true, hints: hints(uid) };
+    });
+  }
+
+  // Покупка подсказки в магазине за импульсы: сразу +1 к запасу выбранного вида.
+  function buyHint(uid, kind) {
+    if (!HINTS[kind]) return { error: 'Неизвестная подсказка' };
+    if (!walletActive(uid)) return { error: 'Импульсы недоступны' };
+    return atomically(() => {
+      const now = Date.now();
+      const paid = safeSpend(uid, HINTS[kind].price, 'hint_buy', `buy:${crypto.randomUUID()}`);
+      if (paid.error) return paid;
+      q.hintsInit.run(uid, now);
+      q.hintInc[kind].run(1, now, uid);
+      return { ok: true, kind, hints: hints(uid), wallet: wallet(uid) };
+    });
+  }
+
+  // «Любая подсказка на выбор» за 14 дней подряд: тратит одну награду-выбор и добавляет подсказку.
+  function chooseHint(uid, kind) {
+    if (!HINTS[kind]) return { error: 'Неизвестная подсказка' };
+    if (!walletActive(uid)) return { error: 'Импульсы недоступны' };
+    return atomically(() => {
+      const now = Date.now();
+      const d = q.dailyGet.get(uid);
+      if (!d || d.choices <= 0) return { error: 'Нет подсказки в награду' };
+      q.dailyChoices.run(d.choices - 1, now, uid);
+      q.hintsInit.run(uid, now);
+      q.hintInc[kind].run(1, now, uid);
+      return { ok: true, kind, hints: hints(uid) };
+    });
+  }
+
+  // Приветственные импульсы первому входу.
+  function welcome(uid) {
+    const r = grant(uid, REWARDS.welcome, 'welcome', 'welcome');
+    return r ? { ...r, wallet: wallet(uid) } : null;
+  }
+
+  // ---------- ставки в комнатах друзей ----------
+  // Поставить 5 импульсов за матч, получить выигрыш или возврат, если матч прерван.
+  const betPlace = (uid, amount, betId) => safeSpend(uid, amount, 'bet', `${betId}:${uid}`);
+  const betPay = (uid, amount, betId) => grant(uid, amount, 'bet_win', `${betId}:${uid}`);
+  const betRefund = (uid, amount, betId) => grant(uid, amount, 'bet_refund', `${betId}:${uid}`);
 
   // Вызывается после того, как сервер принял новый результат тренировки.
   function trainingCompleted(uid, { id, level, playerPoints, botPoints }) {
@@ -204,10 +336,11 @@ export function createGrowth(db, { walletMode = 'off', tzOffsetMin = 180 } = {})
     const uids = rows.map(r => r.uid);
     const invites = [];
     for (const r of rows) track(r.uid, 'match_completed', { room, kind, points: r.total, rank: r.rank });
-    for (const uid of uids) invites.push(...inviteProgress(uid, uids.filter(x => x !== uid)));
+    for (const uid of uids) invites.push(...inviteProgress(uid));
     return invites;
   }
 
   return { mode, track, visit, clientEvent, inviteCode, wallet, walletActive, grant, spend: safeSpend,
-    trainingCompleted, matchStarted, matchCompleted, inviteProgress, group: experimentGroup };
+    trainingCompleted, matchStarted, matchCompleted, inviteProgress, group: experimentGroup,
+    welcome, dailyLogin, hints, useHint, buyHint, chooseHint, betPlace, betPay, betRefund };
 }

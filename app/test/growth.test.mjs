@@ -126,7 +126,7 @@ test('тренировка: события, первая награда, дос�
   assert.equal(play('t10', 5, 30).rewards.some(r => r.reason === 'bot_win'), false, 'за поражение не начисляем');
 });
 
-test('приглашение: награда только после игры друга, вторая часть — после второго визита, без накрутки', t => {
+test('приглашение: 10 импульсов за вход друга и 40 за первую игру, без накрутки', t => {
   const { db, growth, at } = setup(t, { walletMode: 'on' });
   db.saveUser('host', 'Хозяин');
   at(START + 3 * DAY);
@@ -142,7 +142,7 @@ test('приглашение: награда только после игры д
   const res = growth.visit('friend', { invite: code });
   assert.deepEqual(res, { ref: 'invite', invited: true });
   assert.equal(growth.visit('friend', { invite: growth.inviteCode('other') }).invited, false, 'засчитывается первый пригласивший');
-  assert.equal(growth.wallet('host').balance, 0, 'за сам переход ничего не даём');
+  assert.equal(growth.wallet('host').balance, REWARDS.invite_first, '10 импульсов — сразу за вход друга');
 
   // Друг ещё не ввёл имя — тренировка не засчитывается в приглашение.
   assert.deepEqual(growth.inviteProgress('friend'), []);
@@ -150,37 +150,35 @@ test('приглашение: награда только после игры д
   db.startSession('friend');
   db.saveTraining('friend', training('f1'));
   const r1 = growth.trainingCompleted('friend', training('f1'));
-  assert.deepEqual(r1.invites, [{ uid: 'host', amount: REWARDS.invite_first, reason: 'friend_completed_match' }]);
-  at(START + 3 * DAY + HOUR); db.startSession('friend'); // вторая сессия в тот же день — не второй визит
+  assert.deepEqual(r1.invites, [{ uid: 'host', amount: REWARDS.invite_second, reason: 'friend_completed_match' }]);
+  at(START + 3 * DAY + HOUR); db.startSession('friend');
   db.saveTraining('friend', training('f2'));
-  assert.deepEqual(growth.trainingCompleted('friend', training('f2')).invites, [], 'вторая игра в тот же день — ещё рано');
+  assert.deepEqual(growth.trainingCompleted('friend', training('f2')).invites, [], 'за одну игру друга — один раз');
   at(START + 4 * DAY);
   db.startSession('friend');
   db.saveTraining('friend', training('f3'));
-  assert.deepEqual(growth.trainingCompleted('friend', training('f3')).invites.map(x => x.amount), [REWARDS.invite_second]);
+  assert.deepEqual(growth.trainingCompleted('friend', training('f3')).invites, [], 'больше 40 за друга не даём');
   db.saveTraining('friend', training('f4'));
   assert.deepEqual(growth.trainingCompleted('friend', training('f4')).invites, [], 'за одного друга дважды не платим');
   assert.equal(growth.wallet('host').balance, REWARDS.invite_first + REWARDS.invite_second);
   const inv = db.raw.prepare('SELECT * FROM invites WHERE invitee = ?').get('friend');
-  assert.ok(inv.first_game && inv.second_stage);
+  assert.ok(inv.first_game);
 });
 
-test('приглашение: совместный матч открывает вторую часть, а наград за неделю не больше лимита', t => {
+test('приглашение: сетевая игра друга тоже считается, число друзей не ограничено', t => {
   const { db, growth } = setup(t, { walletMode: 'on' });
   db.saveUser('host', 'Хозяин');
   const code = growth.inviteCode('host');
-  const friends = Array.from({ length: LIMITS.inviteRewardsPerWeek + 2 }, (_, i) => `fr${i}`);
+  const friends = Array.from({ length: 5 }, (_, i) => `fr${i}`);
   for (const f of friends) { growth.visit(f, { invite: code }); db.saveUser(f, f); }
-  // Первый друг сыграл тренировку и затем матч вместе с пригласившим.
-  db.saveTraining('fr0', training('a'));
-  growth.trainingCompleted('fr0', training('a'));
-  const paid = growth.matchCompleted('ROOM', [{ uid: 'host', total: 20, rank: 1 }, { uid: 'fr0', total: 10, rank: 2 }], 'friends');
-  assert.deepEqual(paid.map(x => x.amount), [REWARDS.invite_second]);
+  assert.equal(growth.wallet('host').balance, friends.length * REWARDS.invite_first, 'по 10 за вход каждого друга');
+  for (const f of friends.slice(0, 4)) { db.saveTraining(f, training(`${f}-1`)); growth.trainingCompleted(f, training(`${f}-1`)); }
+  // Пятый друг сыграл сетевой матч, а не тренировку.
+  const paid = growth.matchCompleted('ROOM', [{ uid: 'host', total: 20, rank: 1 }, { uid: friends[4], total: 10, rank: 2 }], 'friends');
+  assert.deepEqual(paid.map(x => [x.uid, x.amount]), [['host', REWARDS.invite_second]]);
   assert.equal(events(db, 'host', 'match_completed').length, 1);
-  for (const f of friends.slice(1)) { db.saveTraining(f, training(`${f}-1`)); growth.trainingCompleted(f, training(`${f}-1`)); }
-  const n = db.raw.prepare("SELECT COUNT(*) AS n FROM wallet_transactions WHERE uid = 'host'").get().n;
-  assert.equal(n, LIMITS.inviteRewardsPerWeek);
-  assert.equal(db.raw.prepare('SELECT COUNT(first_game) AS n FROM invites').get().n, friends.length, 'сама связь записана для всех');
+  assert.equal(growth.wallet('host').balance, friends.length * (REWARDS.invite_first + REWARDS.invite_second));
+  assert.equal(db.raw.prepare('SELECT COUNT(first_game) AS n FROM invites').get().n, friends.length);
 });
 
 test('отчёт по источникам: воронка, D1/D3/D7 по календарным дням, группы эксперимента, выгрузка тренировок', t => {
@@ -288,23 +286,30 @@ test('сервер: метка, событие, приглашение, нагр
   try {
     await new Promise(r => srv.stdout.on('data', d => String(d).includes('Слушаю') && r()));
     const host = await client('Хозяин');
-    assert.deepEqual(host.hello.wallet, { balance: 0 });
+    // Новый игрок: 100 приветственных + 2 за ежедневный вход.
+    assert.deepEqual(host.hello.wallet, { balance: REWARDS.welcome + 2 });
+    assert.equal(host.hello.welcome, REWARDS.welcome);
+    assert.equal(host.hello.daily.day, 1);
     assert.ok((await host.send('event', { event: 'landing_open', ref: 'tg_fut_01_a' })).ok);
     assert.ok((await host.send('event', { event: 'reward_granted' })).error);
     const { code } = await host.send('invite_code');
     assert.match(code, /^[a-z2-9]{10}$/);
 
     const friend = await client('Друг');
+    assert.deepEqual(friend.hello.wallet, { balance: REWARDS.welcome + 2 });
     assert.ok((await friend.send('event', { event: 'landing_open', invite: code })).ok);
+    // За сам вход друга по ссылке пригласивший сразу получает 10 импульсов.
+    assert.equal((await host.send('profile')).wallet.balance, REWARDS.welcome + 2 + REWARDS.invite_first);
     assert.ok((await friend.send('event', { event: 'training_started', level: 'easy' })).ok);
     const done = await friend.send('training_result', training('srv-1'));
     assert.ok(done.ok);
     assert.ok(done.rewards.some(r => r.reason === 'first_training'));
-    assert.equal(done.wallet.balance, done.rewards.reduce((s, r) => s + r.amount, 0));
+    assert.equal(done.wallet.balance, REWARDS.welcome + 2 + done.rewards.reduce((s, r) => s + r.amount, 0));
     const again = await friend.send('training_result', training('srv-1'));
     assert.deepEqual(again.rewards, [], 'повтор того же результата не начисляет');
     assert.equal(again.wallet.balance, done.wallet.balance);
-    assert.equal((await host.send('profile')).wallet.balance, REWARDS.invite_first);
+    // Друг сыграл первую игру — пригласившему ещё 40.
+    assert.equal((await host.send('profile')).wallet.balance, REWARDS.welcome + 2 + REWARDS.invite_first + REWARDS.invite_second);
 
     assert.equal((await fetch(`http://127.0.0.1:${PORT}/metrics`)).status, 404);
     const m = await (await fetch(`http://127.0.0.1:${PORT}/metrics?days=7`, { headers: { authorization: 'Bearer secret' } })).json();

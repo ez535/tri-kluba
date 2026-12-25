@@ -146,7 +146,7 @@ function invitesAndWallet(a) {
   const i = a.invites, w = a.wallet;
   return `<div class="grid2"><div class="card"><h2>Приглашения</h2><table><tbody>
       <tr><td>Перешли по приглашению</td><td>${i.invites}</td></tr><tr><td>Сыграли первую игру</td><td>${i.played}</td></tr>
-      <tr><td>Дошли до второй</td><td>${i.second_stage}</td></tr></tbody></table>
+      <tr><td>Получили вторую награду</td><td>${i.second_stage}</td></tr></tbody></table>
       ${i.top.length ? `<details><summary>Кто привёл больше друзей</summary><table><tbody>${i.top.map(p =>
         `<tr><td>${esc(p.name)}</td><td>${p.played} из ${p.invites}</td></tr>`).join('')}</tbody></table></details>` : ''}</div>
     <div class="card"><h2>Импульсы</h2><table><tbody>
