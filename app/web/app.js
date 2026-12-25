@@ -35,6 +35,7 @@ const S = {
   board: null, boardKind: 'all', boardBusy: false, boardErr: '', rooms: null, roomsBusy: false, roomsErr: '',
   titleDraft: { code: '', text: '' }, homeArmed: false,
   wallet: null, hints: null, hintsOffset: 0, daily: null, welcome: 0, hintErr: '',
+  shopMsg: '', shopErr: '', shopBusy: false,
   wantRoom: new URLSearchParams(location.search).get('room') || store.get('room'),
 };
 const now = () => Date.now() + S.offset;
@@ -244,7 +245,7 @@ function render() {
   // «Рейтинг» — общий экран: его можно смотреть, не представляясь.
   if (!S.name && S.screen !== 'rating') return renderName();
   const r = S.room;
-  if (!r) return ({ home: renderHome, queue: renderQueue, rooms: renderRooms, profile: renderProfile, rating: renderRating })[S.screen]();
+  if (!r) return ({ home: renderHome, queue: renderQueue, rooms: renderRooms, profile: renderProfile, rating: renderRating, shop: renderShop })[S.screen]();
   const me = r.players.find(p => p.uid === r.me);
   if (me?.spectator && (r.phase === 'round' || r.phase === 'final')) return renderSpectator();
   ({ lobby: renderLobby, round: renderRound, final: renderFinal, results: renderResults })[r.phase]();
@@ -310,8 +311,8 @@ function hintsSection() {
   return `<section><h2>Подсказки · ${h.total}</h2>
     <div class="tablewrap"><table class="season" aria-label="Подсказки"><tbody>${rows}</tbody></table></div>
     ${timer}
-    <p class="sub">На лёгком и среднем уровне подсказки доступны всегда. На тяжёлом они расходуются и восстанавливаются через 24 часа после траты — или их можно докупить в магазине подсказок.</p>
-    <a class="btn ghost wide home-link" href="${esc(trainingHref)}">Магазин подсказок и тренировка с ботом</a>
+    <p class="sub">На лёгком и среднем уровне подсказки доступны всегда. На тяжёлом они расходуются и восстанавливаются через 24 часа после траты — или их можно докупить в магазине.</p>
+    <button class="btn ghost wide" id="openShop">Открыть магазин</button>
     ${hintChoiceHTML(h.choices)}</section>`;
 }
 function renderProfile() {
@@ -325,7 +326,39 @@ function renderProfile() {
     ${hintsSection()}
     ${S.wallet ? `<section><h2>Импульсы · ${S.wallet.balance}</h2><p class="sub">Начисляются за ежедневный вход, первую тренировку, победы над ботом, достижения и друзей, которые пришли по вашей ссылке и сыграли.</p></section>` : ''}`, () => {
     app.querySelectorAll('[data-choose-hint]').forEach(b => b.onclick = () => chooseHint(b.dataset.chooseHint));
+    $('openShop') && ($('openShop').onclick = () => { S.shopMsg = ''; S.shopErr = ''; openScreen('shop'); });
   });
+}
+// Магазин: отдельный пункт меню, внутри только покупка подсказок.
+function shopItemHTML(kind) {
+  const title = HINT_NAMES.find(([k]) => k === kind)[1];
+  const price = HINT_PRICES[kind], have = S.hints ? S.hints[kind] : null;
+  const short = !!S.wallet && S.wallet.balance < price;
+  const disabled = !S.wallet || !S.hints || short || S.shopBusy;
+  return `<li><div><b>${title}</b><small>в запасе: ${have ?? '…'} · цена ${price} ⚡</small></div>
+    <button class="btn small" data-buy-hint="${kind}" ${disabled ? 'disabled' : ''}>Купить · ${price} ⚡</button></li>`;
+}
+function renderShop() {
+  const w = S.wallet, h = S.hints;
+  const body = !w ? '<p class="sub">Импульсы сейчас недоступны.</p>'
+    : `<p class="sub">Баланс: <b>${w.balance} ⚡</b>. Купленная подсказка сразу появляется в запасе.</p>
+      <ul class="shop">${HINT_NAMES.map(([k]) => shopItemHTML(k)).join('')}</ul>
+      ${h?.restoreAt ? `<p class="sub">Восстановление подсказок на тяжёлом уровне: через <b>${clockHTML(h.restoreAt)}</b></p>` : ''}`;
+  paint(`<h1>Магазин</h1>
+    ${S.shopMsg ? `<p class="notice" role="status">${esc(S.shopMsg)}</p>` : ''}
+    ${S.shopErr ? `<p class="err" aria-live="polite">${esc(S.shopErr)}</p>` : ''}
+    ${body}`, () => {
+    app.querySelectorAll('[data-buy-hint]').forEach(b => b.onclick = () => buyShopHint(b.dataset.buyHint));
+  });
+}
+async function buyShopHint(kind) {
+  if (S.shopBusy) return;
+  S.shopBusy = true; S.shopErr = ''; S.shopMsg = '';
+  const r = await send('hint_buy', { kind });
+  S.shopBusy = false;
+  if (r.error) S.shopErr = r.error;
+  else { onAccount(r); S.shopMsg = `Куплено: ${HINT_NAMES.find(([k]) => k === kind)[1]}.`; }
+  if (S.screen === 'shop' && !S.room) render();
 }
 async function chooseHint(kind) {
   S.hintErr = '';
@@ -426,6 +459,7 @@ function renderHome() {
       <button class="btn wide" id="queueOpen" ${!S.ready ? 'disabled' : ''}>Случайный соперник</button>
       <button class="btn ghost wide" id="roomsOpen">Создать комнату</button>
       <a class="btn ghost wide home-link" href="${esc(trainingHref)}">Тренировка с ботом</a>
+      <button class="btn ghost wide" id="shopOpen">Магазин</button>
       <button class="btn ghost wide" id="ratingOpen">Рейтинг</button>
       <button class="btn ghost wide" id="profile">Мой профиль</button>
       <button class="btn ghost wide" id="invFriend" ${!S.ready ? 'disabled' : ''}>Позвать друга</button>
@@ -434,6 +468,7 @@ function renderHome() {
     $('invFriend').onclick = inviteFriend;
     $('queueOpen').onclick = () => { openScreen('queue'); changeQueue('queue_join'); };
     $('roomsOpen').onclick = () => openScreen('rooms');
+    $('shopOpen').onclick = () => { S.shopMsg = ''; S.shopErr = ''; openScreen('shop'); };
     $('ratingOpen').onclick = () => openScreen('rating');
     $('profile').onclick = () => { openScreen('profile'); refreshProfile(); };
     $('rename') && ($('rename').onclick = () => { S.name = ''; render(); });

@@ -11037,7 +11037,7 @@ function updateHintClocks(){
     el.textContent=fmtCountdown(left);
     if(left<=0&&ACCOUNT.hints?.restoreAt&&!ACCOUNT.refreshPending){
       ACCOUNT.refreshPending=true;
-      wsCall('hints').then(r=>{ACCOUNT.refreshPending=false;if(r.hints){applyAccount(r);if(G&&(G.screen==='round'||G.screen==='menu'))render();}});
+      wsCall('hints').then(r=>{ACCOUNT.refreshPending=false;if(r.hints){applyAccount(r);if(G&&(G.screen==='round'||G.screen==='menu'||G.screen==='shop'))render();}});
     }
   });
 }
@@ -11298,6 +11298,7 @@ function fitN(t){const n=fitsAll(t).filter(p=>p.sl>=30).length;return n>=20?'20+
 const dbReady=(async()=>{try{return window.claude&&window.claude.use?await window.claude.use('db'):null;}catch(e){return null;}})();
 function supportContext(){
   if(!G||!G.screen||G.screen==='menu')return {screen:'Главный экран'};
+  if(G.screen==='shop')return {screen:'Магазин'};
   const c={screen:G.screen==='round'?`Раунд ${G.round+1}`:G.screen==='final'?`Финальный раунд, этап ${G.final.stage}`:'Итоги матча',level:G.L&&G.L.name};
   if(G.screen==='round'){const R=G.rounds[G.round];c.clubs=R.triple.map(clubName).join(', ');const i=document.getElementById('ans');if(i&&i.value)c.typed=i.value;if(R.user)c.answer=R.user.ru;}
   if(G.screen==='final'||G.screen==='results'){if(G.final)c.finalPlayer=G.final.f.p.ru;}
@@ -11386,6 +11387,7 @@ function render(){
   if(G.screen==='round')return renderRound();
   if(G.screen==='final')return renderFinal();
   if(G.screen==='results')return renderResults();
+  if(G.screen==='shop')return renderShop();
 }
 function ratingHTML(b){
   const pct=b.next?Math.min(100,Math.round(b.points/b.next.points*100)):100;
@@ -11411,17 +11413,27 @@ function hintChoiceMenuHTML(){
     <div class="hint-choice-btns">${BOOST_KINDS.map(k=>`<button class="chip" data-choose-hint="${k}">${BOOSTS[k].name}</button>`).join('')}</div>
     <p class="msg" id="chooseMsg" aria-live="polite"></p></section>`;
 }
-function shopHTML(){
-  if(!hostedTraining||!trainingSync?.uid)return '';
-  if(!ACCOUNT.ready)return '<section><h2>Магазин подсказок</h2><p class="sub">Загружаем…</p></section>';
+// Магазин: отдельный пункт меню, внутри только покупка подсказок.
+function shopBodyHTML(){
+  if(!hostedTraining||!trainingSync?.uid)return '<p class="sub">Магазин доступен в приложении «Триквиз».</p>';
+  if(!ACCOUNT.ready)return '<p class="sub">Загружаем…</p>';
   const w=ACCOUNT.wallet,h=ACCOUNT.hints;
-  if(!w||!h)return '<section><h2>Магазин подсказок</h2><p class="sub">Импульсы сейчас недоступны.</p></section>';
+  if(!w||!h)return '<p class="sub">Импульсы сейчас недоступны.</p>';
   const items=BOOST_KINDS.map(k=>`<li><div><b>${BOOSTS[k].name}</b><small>в запасе: ${h[k]} · цена ${BOOSTS[k].price} ${plural(BOOSTS[k].price,'импульс','импульса','импульсов')}</small></div>
     <button class="btn small" data-buy-shop="${k}" ${w.balance<BOOSTS[k].price?'disabled':''}>Купить · ${BOOSTS[k].price} ⚡</button></li>`).join('');
   const timer=h.restoreAt?`<p class="hint-timer">Бесплатные подсказки восстановятся через <b data-until="${h.restoreAt}">${fmtCountdown(h.restoreAt-(Date.now()+ACCOUNT.hintsOffset))}</b></p>`:'';
-  return `<section><h2>Магазин подсказок</h2>
-    <p class="sub">Баланс: <b>${w.balance} ⚡</b>. На лёгком и среднем уровне подсказки всегда доступны, на тяжёлом — тратятся и восстанавливаются через 24 часа. Купленная подсказка сразу появляется в запасе.</p>
-    <ul class="shop">${items}</ul>${timer}</section>`;
+  return `<p class="sub">Баланс: <b>${w.balance} ⚡</b>. Купленная подсказка сразу появляется в запасе.</p>
+    <ul class="shop">${items}</ul>${timer}`;
+}
+function renderShop(){
+  G=G||{};G.screen='shop';clearInterval(timer);
+  app.innerHTML=`
+  <div class="homenav"><button class="homebtn" id="shopBack">← Меню</button></div>
+  <h1>Магазин</h1>
+  ${ACCOUNT.notice?`<p class="gift-note" role="status">${esc(ACCOUNT.notice)}</p>`:''}
+  ${shopBodyHTML()}`;
+  document.getElementById('shopBack').onclick=()=>{G.screen='menu';render();};
+  app.querySelectorAll('[data-buy-shop]').forEach(b=>b.onclick=()=>buyHint(b.dataset.buyShop));
 }
 function renderMenu(){  G=G||{};G.screen='menu';clearInterval(timer);
   const on=new Set(STATS.leagues),combos=on.size?allTriples(allowedClubs()).length:0;
@@ -11438,6 +11450,7 @@ function renderMenu(){  G=G||{};G.screen='menu';clearInterval(timer);
   </header>
   ${homeLink}
   ${accountLine()}
+  <button class="btn ghost wide" id="openShop" style="margin:10px 0 0">Магазин</button>
   <section><h2>Лиги</h2>
     <p class="sub">Тройки клубов собираются только из выбранных чемпионатов.</p>
     <div class="leagues">${LEAGUES.map(l=>`<button class="chip lg${on.has(l.id)?' on':''}" data-lg="${l.id}" aria-pressed="${on.has(l.id)}">${l.name}</button>`).join('')}</div>
@@ -11446,7 +11459,6 @@ function renderMenu(){  G=G||{};G.screen='menu';clearInterval(timer);
   </section>
   <section><h2>Выберите уровень</h2><p class="sub">Разминка перед игрой с друзьями: один на один с ботом, три уровня сложности.</p><div class="levels${combos?'':' off'}">${lv}</div></section>
   ${hintChoiceMenuHTML()}
-  ${shopHTML()}
   ${trainingSync?.uid?`<section><h2>Рейтинг тренировок</h2>${RATING?ratingHTML(RATING):'<p class="sub">Загружаем ваш рейтинг…</p>'}</section>`:''}
   <p class="meta">${hostedTraining?`Подсказок: <b>${ACCOUNT.hints?ACCOUNT.hints.total:'…'}</b>`:`Подсказок накоплено: <b>${STATS.hints}</b>`}. Матчей сыграно: ${STATS.played}.</p>
   <details class="rules"><summary>Как считаются очки</summary>
@@ -11463,7 +11475,7 @@ function renderMenu(){  G=G||{};G.screen='menu';clearInterval(timer);
   app.querySelectorAll('.level').forEach(b=>{b.disabled=!combos;b.onclick=()=>newGame(b.dataset.level);});
   app.querySelectorAll('[data-lg]').forEach(b=>b.onclick=()=>{const id=b.dataset.lg;const set=new Set(STATS.leagues);
     set.has(id)?set.delete(id):set.add(id);STATS.leagues=[...set];saveStats(STATS);const y=window.scrollY;renderMenu();window.scrollTo(0,y);});
-  app.querySelectorAll('[data-buy-shop]').forEach(b=>b.onclick=()=>buyHint(b.dataset.buyShop));
+  document.getElementById('openShop').onclick=()=>{ACCOUNT.notice='';G.screen='shop';render();};
   app.querySelectorAll('[data-choose-hint]').forEach(b=>b.onclick=()=>chooseHintServer(b.dataset.chooseHint));
 }
 function renderRound(){
